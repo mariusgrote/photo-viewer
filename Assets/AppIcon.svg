@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="25" stdDeviation="23" flood-color="#071828" flood-opacity=".36"/>
+    </filter>
+    <clipPath id="frame"><rect x="212" y="237" width="600" height="552" rx="39"/></clipPath>
+  </defs>
+  <rect x="50" y="50" width="924" height="924" rx="216" fill="#284c73"/>
+  <g filter="url(#shadow)">
+    <rect x="151" y="172" width="600" height="552" rx="46" fill="#c6d4e2" transform="rotate(-7 451 448)"/>
+    <rect x="212" y="237" width="600" height="552" rx="46" fill="#f7f8fa"/>
+  </g>
+  <g clip-path="url(#frame)">
+    <rect x="233" y="258" width="558" height="510" fill="#9ccbd8"/>
+    <circle cx="660" cy="379" r="70" fill="#ffdfa3"/>
+    <path d="M233 646 L388 450 L527 609 L631 508 L791 698 L791 768 L233 768Z" fill="#557d81"/>
+    <path d="M233 716 L441 554 L585 687 L688 607 L791 720 L791 768 L233 768Z" fill="#315d65"/>
+  </g>
+  <rect x="212" y="237" width="600" height="552" rx="46" fill="none" stroke="#f7f8fa" stroke-width="34"/>
+</svg>

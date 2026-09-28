@@ -1,0 +1,335 @@
+import AppKit
+import SwiftUI
+
+struct ContentView: View {
+    @ObservedObject var model: BrowserModel
+    @State private var showGridOptions = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if model.showFolderSidebar && !model.isFullScreen {
+                folderSidebar
+                    .frame(width: 245)
+                Divider()
+            }
+
+            VStack(spacing: 0) {
+                if !model.isFullScreen { toolbar }
+                content
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if model.showDetailsSidebar && !model.isFullScreen {
+                Divider()
+                detailsSidebar
+                    .frame(width: 260)
+            }
+        }
+        .frame(minWidth: 700, minHeight: 470)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .sheet(isPresented: $model.showShortcuts) { shortcutsSheet }
+        .alert("Folder error", isPresented: Binding(
+            get: { model.errorMessage != nil },
+            set: { if !$0 { model.errorMessage = nil } }
+        )) {
+            Button("OK") { model.errorMessage = nil }
+        } message: {
+            Text(model.errorMessage ?? "")
+        }
+    }
+
+    private var folderSidebar: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Folders").font(.headline)
+                Spacer()
+                Button(action: model.openFolder) {
+                    Image(systemName: "plus")
+                }
+                .help("Open and pin a folder (⌘O)")
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Open folder")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 13)
+            Divider()
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(model.roots) { root in
+                        FolderTreeRow(node: root, model: model, isRoot: true)
+                    }
+                }
+                .padding(8)
+            }
+            if model.roots.isEmpty {
+                Text("Pin folders for quick access.")
+                    .foregroundStyle(.secondary)
+                    .font(.callout)
+                    .padding(14)
+            }
+        }
+        .background(Color(nsColor: .controlBackgroundColor))
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 10) {
+            Button { model.showFolderSidebar.toggle() } label: {
+                Image(systemName: "sidebar.left")
+            }
+            .help("Toggle folders (B)")
+            .accessibilityLabel("Toggle folders")
+            Divider().frame(height: 18)
+            Button { model.showGrid() } label: { Image(systemName: "square.grid.3x3") }
+                .help("Grid view (G)")
+                .disabled(model.folder == nil)
+                .accessibilityLabel("Grid view")
+            Button { model.openSelectedPhoto() } label: { Image(systemName: "photo") }
+                .help("Photo view (G)")
+                .disabled(model.selectedPhoto == nil)
+                .accessibilityLabel("Photo view")
+            if let folder = model.folder {
+                Text(folder.lastPathComponent)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .padding(.leading, 8)
+            }
+            Spacer(minLength: 12)
+            if model.folder != nil && !model.isSingleView {
+                Button { showGridOptions.toggle() } label: {
+                    Image(systemName: "slider.horizontal.3")
+                }
+                .help("Grid options")
+                .accessibilityLabel("Grid options")
+                .popover(isPresented: $showGridOptions) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Picker("Sort", selection: $model.sortOrder) {
+                            ForEach(PhotoSort.allCases) { option in
+                                Text(option.title).tag(option)
+                            }
+                        }
+                        HStack {
+                            Text("Thumbnail size")
+                            Slider(value: $model.thumbnailSize, in: 110...280)
+                                .frame(width: 130)
+                        }
+                    }
+                    .padding(18)
+                    .frame(width: 295)
+                }
+            }
+            Button { model.showDetailsSidebar.toggle() } label: {
+                Image(systemName: "sidebar.right")
+            }
+            .help("Toggle details (I)")
+            .accessibilityLabel("Toggle details")
+            Button { model.showShortcuts = true } label: {
+                Image(systemName: "questionmark.circle")
+            }
+            .help("Keyboard shortcuts (?)")
+            .accessibilityLabel("Keyboard shortcuts")
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 15)
+        .frame(height: 44)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    @ViewBuilder private var content: some View {
+        if model.folder == nil {
+            ContentUnavailableView("Choose a folder", systemImage: "photo.on.rectangle.angled", description:
+                Text("Select a pinned folder or open one with ⌘O."))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if model.isLoading && model.photos.isEmpty {
+            ProgressView("Loading photos…")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if model.photos.isEmpty {
+            ContentUnavailableView("No photos in this folder", systemImage: "photo", description:
+                Text("Select another folder in the sidebar."))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ZStack {
+                PhotoGridView(model: model)
+                    .opacity(model.isSingleView || model.isFullScreen ? 0 : 1)
+                    .allowsHitTesting(!model.isSingleView && !model.isFullScreen)
+                PhotoViewerView(model: model)
+                    .opacity(model.isSingleView || model.isFullScreen ? 1 : 0)
+                    .allowsHitTesting(model.isSingleView || model.isFullScreen)
+            }
+        }
+    }
+
+    private var detailsSidebar: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Details").font(.headline).padding(14)
+            Divider()
+            if let photo = model.selectedPhoto {
+                PhotoDetailsView(photo: photo, captureDate: model.selectedCaptureDate)
+            } else {
+                Text("Select a photo to see its details.")
+                    .foregroundStyle(.secondary)
+                    .padding(14)
+            }
+            Spacer(minLength: 0)
+        }
+        .background(Color(nsColor: .controlBackgroundColor))
+    }
+
+    private var shortcutsSheet: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("Keyboard shortcuts").font(.title2.bold())
+            Grid(alignment: .leading, horizontalSpacing: 35, verticalSpacing: 9) {
+                shortcut("Open folder", "⌘O")
+                shortcut("Switch grid / photo", "G")
+                shortcut("Move through photos", "← →")
+                shortcut("Move through grid", "Arrow keys")
+                shortcut("Open selection / return to grid", "Return / Escape")
+                shortcut("Toggle folders / details", "B / I")
+                shortcut("Actual size / fit", "Z")
+                shortcut("Full screen", "F")
+                shortcut("Shortcuts", "?")
+            }
+            HStack {
+                Toggle("Restore last position on launch", isOn: $model.restoreLastPosition)
+                Spacer()
+                Button("Done") { model.showShortcuts = false }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(24)
+        .frame(width: 460)
+    }
+
+    private func shortcut(_ action: String, _ key: String) -> some View {
+        GridRow {
+            Text(action)
+            Text(key).foregroundStyle(.secondary).monospaced()
+        }
+    }
+}
+
+private struct FolderTreeRow: View {
+    @ObservedObject var node: FolderNode
+    @ObservedObject var model: BrowserModel
+    let isRoot: Bool
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $node.isExpanded) {
+            ForEach(node.children) { child in
+                FolderTreeRow(node: child, model: model, isRoot: false)
+            }
+        } label: {
+            Button { model.selectFolder(node.url) } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: node.isAvailable ? "folder" : "folder.badge.questionmark")
+                        .foregroundStyle(node.isAvailable ? .secondary : .tertiary)
+                    Text(node.name).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, 4)
+                .padding(.horizontal, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(model.folder == node.url ? Color.accentColor.opacity(0.18) : .clear,
+                            in: RoundedRectangle(cornerRadius: 5))
+            }
+            .buttonStyle(.plain)
+            .disabled(!node.isAvailable)
+            .contextMenu {
+                if isRoot {
+                    Button("Remove Pinned Folder") { model.unpin(node.url) }
+                }
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([node.url]) }
+                    .disabled(!node.isAvailable)
+            }
+        }
+        .onChange(of: node.isExpanded) { _, expanded in
+            if expanded { node.loadChildren() }
+        }
+    }
+}
+
+private struct PhotoGridView: View {
+    @ObservedObject var model: BrowserModel
+    @State private var selectedOnEntry: URL?
+
+    var body: some View {
+        GeometryReader { geometry in
+            let count = max(1, Int((geometry.size.width - 30) / (model.thumbnailSize + 16)))
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: count), spacing: 16) {
+                        ForEach(model.photos) { photo in
+                            ThumbnailCell(photo: photo, selected: model.selectedURL == photo.url,
+                                          size: model.thumbnailSize, imageRevision: model.imageRevision) {
+                                model.selectPhoto(photo.url)
+                            } onOpen: {
+                                model.selectPhoto(photo.url)
+                                model.openSelectedPhoto()
+                            }
+                            .id(photo.id)
+                        }
+                    }
+                    .padding(16)
+                }
+                .onAppear { model.gridColumns = count }
+                .onChange(of: count) { _, value in model.gridColumns = value }
+                .onChange(of: model.keyboardSelectionRevision) { _, _ in
+                    if !model.isSingleView, let url = model.selectedURL {
+                        withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(url, anchor: .center) }
+                    }
+                }
+                .onChange(of: model.isSingleView) { _, isSingle in
+                    if isSingle {
+                        selectedOnEntry = model.selectedURL
+                    } else if selectedOnEntry != model.selectedURL, let url = model.selectedURL {
+                        proxy.scrollTo(url, anchor: .center)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct ThumbnailCell: View {
+    let photo: Photo
+    let selected: Bool
+    let size: Double
+    let imageRevision: Int
+    let onSelect: () -> Void
+    let onOpen: () -> Void
+    @State private var image: NSImage?
+
+    var body: some View {
+        VStack(spacing: 7) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .quaternaryLabelColor).opacity(0.2))
+                if let image {
+                    Image(nsImage: image).resizable().scaledToFit()
+                        .padding(3)
+                } else {
+                    Image(systemName: "photo").foregroundStyle(.tertiary)
+                }
+            }
+            .frame(height: size)
+            Text(photo.name)
+                .font(.caption)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(5)
+        .background(selected ? Color.accentColor.opacity(0.2) : .clear,
+                    in: RoundedRectangle(cornerRadius: 7))
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2, perform: onOpen)
+        .onTapGesture(count: 1, perform: onSelect)
+        .task(id: "\(photo.url.path)|\(Int(size))|\(imageRevision)") {
+            image = nil
+            let loaded = await ImagePipeline.shared.image(at: photo.url, maxPixel: Int(size * 2))
+            if !Task.isCancelled { image = loaded }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(photo.name)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+}

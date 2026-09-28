@@ -1,0 +1,33 @@
+# Photo Viewer
+
+A native, read-only macOS viewer for browsing photo folders quickly. Open and pin a folder, scan its thumbnail grid, and switch to a large photo without losing the grid position.
+
+## Requirements
+
+- macOS 14 or later
+- Swift 6 and Xcode Command Line Tools for building. Full Xcode is needed for XCTest.
+
+## Build and run
+
+```sh
+swift build
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test
+./scripts/package-app.sh
+open dist/Photo\ Viewer.app
+```
+
+The package script creates an unsigned local app. macOS may ask for permission to access folders outside the app's own directory. The app currently stores pinned folder paths in UserDefaults and is not sandboxed or notarized.
+
+The app icon is generated from [AppIcon.svg](Assets/AppIcon.svg). To rebuild the `.icns` file, run `scripts/make-icon.sh` with ImageMagick installed.
+
+## Keyboard
+
+`⌘O` opens and pins a folder. `G` switches grid and photo view, arrow keys navigate, Return opens the selected grid photo, and Escape returns to the grid. `B` and `I` toggle sidebars, `Z` toggles actual size, `F` enters full screen, and `?` opens the shortcut reference.
+
+## Design
+
+See [product decisions](docs/decisions.md), [domain language](CONTEXT.md), and [native Swift decision](docs/adr/0001-native-macos-swift.md).
+
+## Verification status
+
+The automated tests cover folder-only scanning, natural filename order, capture-date fallback, and navigation wrap. The app compiles and launches in this environment. A display screenshot and manual interaction check were unavailable here, so the rendered layout and keyboard flow still need a desktop pass before a public release.

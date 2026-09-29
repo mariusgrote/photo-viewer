@@ -24,6 +24,8 @@ The app icon is drawn by [MakeIcon.swift](scripts/MakeIcon.swift). Run `./script
 
 `⌘O` opens and pins a folder. Space or `G` switches grid and photo view. Arrow keys navigate, Home and End select the first and last photo, Return opens the selected grid photo, and Escape returns to the grid. `B` and `I` toggle sidebars, `S` switches sort order, and `−` and `+` resize grid thumbnails. `Z` toggles actual size, `F` toggles full screen, `⌘R` refreshes the folder, `⌘⇧F` shows the selected photo in Finder, and `?` opens the shortcut reference.
 
+You can also open a folder with Photo Viewer from Finder. If you select several folders, the app pins all of them and displays the first.
+
 ## Design
 
 See [product decisions](docs/decisions.md), [domain language](CONTEXT.md), and [native Swift decision](docs/adr/0001-native-macos-swift.md).

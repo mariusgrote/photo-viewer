@@ -44,6 +44,11 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationDidBecomeActive(_ notification: Notification) { model.refreshFolderAvailability() }
 
+    func application(_ application: NSApplication, open urls: [URL]) {
+        model.openFolders(urls)
+        window?.makeKeyAndOrderFront(nil)
+    }
+
     func windowDidEnterFullScreen(_ notification: Notification) { model.isFullScreen = true }
     func windowDidExitFullScreen(_ notification: Notification) { model.isFullScreen = false }
 

@@ -98,7 +98,7 @@ final class BrowserModel: ObservableObject {
         }
     }
 
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
     private let watcher = FolderWatcher()
     private var scanRevision = 0
     private var wrapRevision = 0
@@ -107,7 +107,8 @@ final class BrowserModel: ObservableObject {
     var selectedIndex: Int { photos.firstIndex { $0.url == selectedURL } ?? 0 }
     var selectedDisplayDate: Date? { selectedCaptureDate ?? selectedPhoto?.modifiedAt }
 
-    init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         restoreLastPosition = defaults.bool(forKey: "restoreLastPosition")
         sortOrder = PhotoSort(rawValue: defaults.string(forKey: "sortOrder") ?? "") ?? .filename
         roots = (defaults.stringArray(forKey: "favoriteFolders") ?? []).map { FolderNode(URL(fileURLWithPath: $0)) }
@@ -128,10 +129,23 @@ final class BrowserModel: ObservableObject {
         panel.begin { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
             Task { @MainActor in
-                self?.pin(url)
-                self?.selectFolder(url)
+                self?.openFolders([url])
             }
         }
+    }
+
+    func openFolders(_ urls: [URL]) {
+        let folders = urls.map(\.standardizedFileURL).filter { url in
+            var isDirectory: ObjCBool = false
+            return url.isFileURL && FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
+                && isDirectory.boolValue
+        }
+        guard !folders.isEmpty else {
+            errorMessage = "No available folder was provided."
+            return
+        }
+        folders.forEach(pin)
+        selectFolder(folders[0])
     }
 
     func pin(_ url: URL) {
@@ -152,7 +166,10 @@ final class BrowserModel: ObservableObject {
 
     func selectFolder(_ url: URL, restoring: Bool = false) {
         let normalized = url.standardizedFileURL
-        guard FileManager.default.fileExists(atPath: normalized.path) else {
+        var isDirectory: ObjCBool = false
+        guard normalized.isFileURL,
+              FileManager.default.fileExists(atPath: normalized.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else {
             errorMessage = "This folder is not available."
             return
         }

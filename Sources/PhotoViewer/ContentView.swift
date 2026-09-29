@@ -4,13 +4,16 @@ import SwiftUI
 struct ContentView: View {
     @ObservedObject var model: BrowserModel
     @State private var showGridOptions = false
+    @State private var folderSidebarWidth: CGFloat = 245
 
     var body: some View {
         HStack(spacing: 0) {
             if model.showFolderSidebar && !model.isFullScreen {
                 folderSidebar
-                    .frame(width: 245)
-                Divider()
+                    .frame(width: folderSidebarWidth)
+                FolderSidebarResizeHandle(width: $folderSidebarWidth)
+                    .frame(width: 8)
+                    .accessibilityLabel("Resize folders sidebar")
             }
 
             VStack(spacing: 0) {
@@ -214,6 +217,59 @@ struct ContentView: View {
     }
 }
 
+private struct FolderSidebarResizeHandle: NSViewRepresentable {
+    @Binding var width: CGFloat
+
+    func makeNSView(context: Context) -> ResizeHandleView {
+        ResizeHandleView()
+    }
+
+    func updateNSView(_ view: ResizeHandleView, context: Context) {
+        let widthBinding = $width
+        view.currentWidth = width
+        view.onResize = { widthBinding.wrappedValue = min(max($0, 180), 420) }
+        view.onReset = { widthBinding.wrappedValue = 245 }
+    }
+}
+
+private final class ResizeHandleView: NSView {
+    var currentWidth: CGFloat = 245
+    var onResize: ((CGFloat) -> Void)?
+    var onReset: (() -> Void)?
+    private var dragStartX: CGFloat?
+    private var dragStartWidth: CGFloat = 245
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.separatorColor.setFill()
+        NSRect(x: (bounds.width - 1) / 2, y: 0, width: 1, height: bounds.height).fill()
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .resizeLeftRight)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 {
+            onReset?()
+            dragStartX = nil
+            return
+        }
+        dragStartX = event.locationInWindow.x
+        dragStartWidth = currentWidth
+        NSCursor.resizeLeftRight.set()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let dragStartX else { return }
+        onResize?(dragStartWidth + event.locationInWindow.x - dragStartX)
+        NSCursor.resizeLeftRight.set()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        dragStartX = nil
+    }
+}
+
 private struct FolderTreeRow: View {
     @ObservedObject var node: FolderNode
     @ObservedObject var model: BrowserModel
@@ -247,6 +303,7 @@ private struct FolderTreeRow: View {
                     .padding(.vertical, 4)
                     .padding(.horizontal, 5)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                     .background(model.folder == node.url ? Color.accentColor.opacity(0.18) : .clear,
                                 in: RoundedRectangle(cornerRadius: 5))
                 }
@@ -326,11 +383,12 @@ private struct ThumbnailCell: View {
     @State private var image: NSImage?
 
     var body: some View {
+        let displayedImage = image ?? ImagePipeline.shared.cachedImage(at: photo.url, maxPixel: Int(size * 2))
         VStack(spacing: 7) {
             ZStack {
                 RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .quaternaryLabelColor).opacity(0.2))
-                if let image {
-                    Image(nsImage: image).resizable().scaledToFit()
+                if let displayedImage {
+                    Image(nsImage: displayedImage).resizable().scaledToFit()
                         .padding(3)
                 } else {
                     Image(systemName: "photo").foregroundStyle(.tertiary)

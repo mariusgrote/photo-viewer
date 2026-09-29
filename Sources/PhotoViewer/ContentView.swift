@@ -190,7 +190,7 @@ struct ContentView: View {
                 shortcut("Switch sort order", "S")
                 shortcut("Resize thumbnails", "− / +")
                 shortcut("Actual size / fit", "Z")
-                shortcut("Full screen", "F")
+                shortcut("Full screen", "⌃⌘F / F")
                 shortcut("Refresh folder", "⌘R")
                 shortcut("Show selection in Finder", "⌘⇧F")
                 shortcut("Shortcuts", "?")

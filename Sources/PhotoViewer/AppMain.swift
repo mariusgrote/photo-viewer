@@ -3,7 +3,7 @@ import SwiftUI
 
 @main
 @MainActor
-final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
     private let model = BrowserModel()
     private var window: NSWindow!
     private var eventMonitor: Any?
@@ -55,8 +55,12 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func configureMenus() {
         let main = NSMenu()
         let appItem = NSMenuItem()
-        let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "About Photo Viewer", action: #selector(showAbout), keyEquivalent: "").target = self
+        let appMenu = NSMenu(title: "Photo Viewer")
+        addItem("About Photo Viewer", to: appMenu, action: #selector(showAbout))
+        appMenu.addItem(.separator())
+        let restoreItem = addItem("Restore Last Position on Launch", to: appMenu,
+                                  action: #selector(toggleRestoreLastPosition))
+        restoreItem.state = model.restoreLastPosition ? .on : .off
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit Photo Viewer", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
@@ -64,34 +68,99 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         let fileItem = NSMenuItem()
         let fileMenu = NSMenu(title: "File")
-        fileMenu.addItem(withTitle: "Open Folder…", action: #selector(openFolder), keyEquivalent: "o").target = self
-        fileMenu.addItem(withTitle: "Show Selected Photo in Finder", action: #selector(showSelectedInFinder),
-                         keyEquivalent: "f").target = self
-        fileMenu.items.last?.keyEquivalentModifierMask = [.command, .shift]
+        addItem("Open Folder…", to: fileMenu, action: #selector(openFolder), key: "o", modifiers: [.command])
+        addItem("Show Selected Photo in Finder", to: fileMenu, action: #selector(showSelectedInFinder),
+                key: "f", modifiers: [.command, .shift])
+        addItem("Show Current Folder in Finder", to: fileMenu, action: #selector(showFolderInFinder))
+        addItem("Remove Current Pinned Folder", to: fileMenu, action: #selector(unpinCurrentFolder))
         fileItem.submenu = fileMenu
         main.addItem(fileItem)
 
+        let goItem = NSMenuItem()
+        let goMenu = NSMenu(title: "Go")
+        addItem("Previous Photo", to: goMenu, action: #selector(previousPhoto), key: "\u{F702}")
+        addItem("Next Photo", to: goMenu, action: #selector(nextPhoto), key: "\u{F703}")
+        addItem("Photo Above", to: goMenu, action: #selector(photoAbove), key: "\u{F700}")
+        addItem("Photo Below", to: goMenu, action: #selector(photoBelow), key: "\u{F701}")
+        goMenu.addItem(.separator())
+        addItem("First Photo", to: goMenu, action: #selector(firstPhoto), key: "\u{F729}")
+        addItem("Last Photo", to: goMenu, action: #selector(lastPhoto), key: "\u{F72B}")
+        addItem("Open Selected Photo", to: goMenu, action: #selector(openSelectedPhoto), key: "\r")
+        addItem("Return to Grid", to: goMenu, action: #selector(showGrid), key: "\u{1b}")
+        goItem.submenu = goMenu
+        main.addItem(goItem)
+
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
-        viewMenu.addItem(withTitle: "Switch Grid / Photo", action: #selector(toggleView), keyEquivalent: "").target = self
-        viewMenu.addItem(withTitle: "Toggle Folders", action: #selector(toggleFolders), keyEquivalent: "").target = self
-        viewMenu.addItem(withTitle: "Toggle Details", action: #selector(toggleDetails), keyEquivalent: "").target = self
-        viewMenu.addItem(withTitle: "Actual Size / Fit", action: #selector(toggleZoom), keyEquivalent: "").target = self
-        viewMenu.addItem(withTitle: "Refresh Folder", action: #selector(refreshFolder), keyEquivalent: "r").target = self
-        viewMenu.addItem(withTitle: "Switch Sort Order", action: #selector(toggleSortOrder), keyEquivalent: "").target = self
-        let fullScreenItem = viewMenu.addItem(withTitle: "Full Screen", action: #selector(toggleFullScreen), keyEquivalent: "f")
-        fullScreenItem.target = self
-        fullScreenItem.keyEquivalentModifierMask = [.command, .control]
+        addItem("Switch Grid / Photo", to: viewMenu, action: #selector(toggleView), key: " ")
+        addItem("Toggle Folders", to: viewMenu, action: #selector(toggleFolders), key: "b")
+        addItem("Toggle Details", to: viewMenu, action: #selector(toggleDetails), key: "i")
+        viewMenu.addItem(.separator())
+        addItem("Actual Size / Fit", to: viewMenu, action: #selector(toggleZoom), key: "z")
+        addItem("Switch Sort Order", to: viewMenu, action: #selector(toggleSortOrder), key: "s")
+        addItem("Smaller Thumbnails", to: viewMenu, action: #selector(smallerThumbnails), key: "-")
+        addItem("Larger Thumbnails", to: viewMenu, action: #selector(largerThumbnails), key: "+")
+        addItem("Refresh Folder", to: viewMenu, action: #selector(refreshFolder), key: "r", modifiers: [.command])
+        viewMenu.addItem(.separator())
+        addItem("Full Screen", to: viewMenu, action: #selector(toggleFullScreen), key: "f",
+                modifiers: [.control, .command])
         viewItem.submenu = viewMenu
         main.addItem(viewItem)
 
         let helpItem = NSMenuItem()
         let helpMenu = NSMenu(title: "Help")
-        helpMenu.addItem(withTitle: "Keyboard Shortcuts", action: #selector(showShortcuts), keyEquivalent: "").target = self
+        addItem("Keyboard Shortcuts", to: helpMenu, action: #selector(showShortcuts), key: "?")
         helpItem.submenu = helpMenu
         main.addItem(helpItem)
 
         NSApp.mainMenu = main
+    }
+
+    @discardableResult
+    private func addItem(_ title: String, to menu: NSMenu, action: Selector,
+                         key: String = "", modifiers: NSEvent.ModifierFlags = []) -> NSMenuItem {
+        let item = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+        item.target = self
+        item.keyEquivalentModifierMask = modifiers
+        return item
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if model.showShortcuts || model.errorMessage != nil {
+            return menuItem.action == #selector(NSApplication.terminate(_:))
+        }
+        switch menuItem.action {
+        case #selector(toggleRestoreLastPosition):
+            menuItem.state = model.restoreLastPosition ? .on : .off
+        case #selector(toggleFolders):
+            menuItem.state = model.showFolderSidebar ? .on : .off
+        case #selector(toggleDetails):
+            menuItem.state = model.showDetailsSidebar ? .on : .off
+        case #selector(toggleZoom):
+            menuItem.state = model.zoomToActualSize ? .on : .off
+            return model.isSingleView || model.isFullScreen
+        case #selector(showSelectedInFinder), #selector(openSelectedPhoto):
+            return model.selectedPhoto != nil
+        case #selector(showFolderInFinder), #selector(refreshFolder), #selector(toggleSortOrder):
+            return model.folder != nil
+        case #selector(unpinCurrentFolder):
+            return model.folder.map { folder in model.roots.contains { $0.url == folder } } ?? false
+        case #selector(previousPhoto), #selector(nextPhoto), #selector(firstPhoto), #selector(lastPhoto):
+            return !model.photos.isEmpty
+        case #selector(photoAbove), #selector(photoBelow):
+            return model.folder != nil && !model.isSingleView && !model.isFullScreen && !model.photos.isEmpty
+        case #selector(smallerThumbnails), #selector(largerThumbnails):
+            return model.folder != nil && !model.isSingleView && !model.isFullScreen
+        case #selector(showGrid):
+            return model.isSingleView && !model.isFullScreen
+        case #selector(toggleView):
+            return model.selectedPhoto != nil
+        case #selector(toggleFullScreen):
+            return model.isFullScreen || model.selectedPhoto != nil
+        default:
+            return true
+        }
+        return true
     }
 
     private func handle(_ event: NSEvent) -> Bool {
@@ -110,6 +179,10 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         if modifiers == [.command, .shift] {
             if key == "f" { return showSelectedInFinderIfAvailable() }
+            return false
+        }
+        if modifiers == [.command, .control] {
+            if key == "f" { toggleFullScreen(); return true }
             return false
         }
         if modifiers.contains(.control) || modifiers.contains(.option) { return false }
@@ -169,16 +242,37 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate {
         ])
     }
     @objc private func showShortcuts() { model.showShortcuts = true }
+    @objc private func toggleRestoreLastPosition() { model.restoreLastPosition.toggle() }
     @objc private func openFolder() { model.openFolder() }
     @objc private func refreshFolder() { if model.folder != nil { model.refresh() } }
     @objc private func toggleSortOrder() { if model.folder != nil { model.toggleSortOrder() } }
     @objc private func showSelectedInFinder() { _ = showSelectedInFinderIfAvailable() }
+    @objc private func showFolderInFinder() {
+        if let folder = model.folder { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+    }
+    @objc private func unpinCurrentFolder() {
+        if let folder = model.folder { model.unpin(folder) }
+    }
     private func showSelectedInFinderIfAvailable() -> Bool {
         guard let photo = model.selectedPhoto else { return false }
         NSWorkspace.shared.activateFileViewerSelecting([photo.url])
         return true
     }
     @objc private func toggleView() { toggleBrowsingView() }
+    @objc private func previousPhoto() { moveHorizontally(-1) }
+    @objc private func nextPhoto() { moveHorizontally(1) }
+    private func moveHorizontally(_ direction: Int) {
+        if model.isSingleView || model.isFullScreen { model.advance(direction) }
+        else { model.moveGridSelection(direction) }
+    }
+    @objc private func photoAbove() { model.moveGridSelection(-model.gridColumns) }
+    @objc private func photoBelow() { model.moveGridSelection(model.gridColumns) }
+    @objc private func firstPhoto() { model.selectBoundaryPhoto(last: false) }
+    @objc private func lastPhoto() { model.selectBoundaryPhoto(last: true) }
+    @objc private func openSelectedPhoto() { model.openSelectedPhoto() }
+    @objc private func showGrid() { model.showGrid() }
+    @objc private func smallerThumbnails() { model.adjustThumbnailSize(by: -20) }
+    @objc private func largerThumbnails() { model.adjustThumbnailSize(by: 20) }
     private func toggleBrowsingView() {
         if model.isFullScreen {
             window.toggleFullScreen(nil)

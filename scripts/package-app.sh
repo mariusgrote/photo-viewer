@@ -3,6 +3,7 @@ set -eu
 cd "$(dirname "$0")/.."
 swift build -c release
 app="dist/Photo Viewer.app"
+rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp .build/release/PhotoViewer "$app/Contents/MacOS/PhotoViewer"
 cp Assets/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
@@ -28,4 +29,6 @@ cat > "$app/Contents/Info.plist" <<'EOF'
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 EOF
+codesign --force --deep --sign - "$app"
+touch "$app"
 printf 'Created %s\n' "$app"

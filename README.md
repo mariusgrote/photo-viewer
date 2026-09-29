@@ -14,7 +14,7 @@ A native, read-only macOS viewer for browsing photo folders quickly. Open and pi
 open dist/Photo\ Viewer.app
 ```
 
-`build.sh` compiles a release binary and packages an unsigned app in `dist/Photo Viewer.app`.
+`build.sh` compiles a release binary and packages an ad hoc signed app in `dist/Photo Viewer.app`.
 
 Run the tests with:
 
@@ -22,7 +22,7 @@ Run the tests with:
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test
 ```
 
-The build script creates an unsigned local app. macOS may ask for permission to access folders outside the app's own directory. The app currently stores pinned folder paths in UserDefaults and is not sandboxed or notarized.
+The build script creates a local app. macOS may ask for permission to access folders outside the app's own directory. The app currently stores pinned folder paths in UserDefaults and is not sandboxed or notarized.
 
 The app icon is composed in Swift from CoreGraphics shapes, gradients, and glass highlights in [MakeIcon.swift](scripts/MakeIcon.swift). Run `./scripts/make-icon.sh` to rebuild `Assets/AppIcon.icns`. The packaged app uses that icon through `CFBundleIconFile` in its `Info.plist`; launch the `.app` bundle to see it in the Dock.
 

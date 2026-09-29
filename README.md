@@ -18,7 +18,7 @@ open dist/Photo\ Viewer.app
 
 The package script creates an unsigned local app. macOS may ask for permission to access folders outside the app's own directory. The app currently stores pinned folder paths in UserDefaults and is not sandboxed or notarized.
 
-The app icon is generated from [AppIcon.svg](Assets/AppIcon.svg). To rebuild the `.icns` file, run `scripts/make-icon.sh` with ImageMagick installed.
+The app icon is drawn by [MakeIcon.swift](scripts/MakeIcon.swift). Run `./scripts/make-icon.sh` to rebuild the `.icns` file with the macOS command line tools.
 
 ## Keyboard
 

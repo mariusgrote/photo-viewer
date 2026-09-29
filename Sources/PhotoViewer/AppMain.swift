@@ -10,6 +10,10 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     static func main() {
         let app = NSApplication.shared
+        if let iconURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+           let icon = NSImage(contentsOf: iconURL) {
+            app.applicationIconImage = icon
+        }
         let delegate = AppMain()
         app.delegate = delegate
         app.setActivationPolicy(.regular)

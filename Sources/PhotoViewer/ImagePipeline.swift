@@ -1,9 +1,31 @@
 import AppKit
 import ImageIO
 
+private actor DecodeLimiter {
+    private let limit: Int
+    private var active = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(limit: Int) { self.limit = limit }
+
+    func acquire() async {
+        if active < limit {
+            active += 1
+            return
+        }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func release() {
+        if waiters.isEmpty { active -= 1 }
+        else { waiters.removeFirst().resume() }
+    }
+}
+
 @MainActor
 final class ImagePipeline {
     static let shared = ImagePipeline()
+    private static let decodeLimiter = DecodeLimiter(limit: 4)
     private let cache = NSCache<NSString, NSImage>()
     private var inFlight: [String: Task<CGImage?, Never>] = [:]
     private var generation = 0
@@ -16,6 +38,7 @@ final class ImagePipeline {
     func clear() {
         generation += 1
         prefetchRevision += 1
+        inFlight.values.forEach { $0.cancel() }
         cache.removeAllObjects()
         inFlight.removeAll()
     }
@@ -46,7 +69,12 @@ final class ImagePipeline {
         if let pending = inFlight[key] {
             decode = pending
         } else {
-            decode = Task.detached(priority: priority) { Self.decode(url, maxPixel: maxPixel) }
+            decode = Task.detached(priority: priority) {
+                await Self.decodeLimiter.acquire()
+                let image = Task.isCancelled ? nil : Self.decode(url, maxPixel: maxPixel)
+                await Self.decodeLimiter.release()
+                return image
+            }
             inFlight[key] = decode
         }
         let decoded = await decode.value

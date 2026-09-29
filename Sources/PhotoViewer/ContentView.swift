@@ -279,9 +279,9 @@ private struct FolderTreeRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 3) {
-                if node.isAvailable && !node.children.isEmpty {
+                if node.isAvailable && (!node.hasLoadedChildren || !node.children.isEmpty) {
                     Button {
-                        node.isExpanded.toggle()
+                        node.toggleExpansion()
                     } label: {
                         Image(systemName: node.isExpanded ? "chevron.down" : "chevron.right")
                             .font(.system(size: 10, weight: .semibold))
@@ -319,14 +319,28 @@ private struct FolderTreeRow: View {
             }
             .padding(.leading, CGFloat(depth) * 17)
             if node.isExpanded {
+                if node.isLoadingChildren {
+                    HStack(spacing: 3) {
+                        Color.clear.frame(width: 16, height: 22)
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                                .frame(width: 16, height: 16)
+                            Text("Loading folders…")
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.vertical, 4)
+                        .padding(.horizontal, 5)
+                    }
+                    .padding(.leading, CGFloat(depth + 1) * 17)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Loading folders")
+                }
                 ForEach(node.children) { child in
                     FolderTreeRow(node: child, model: model, isRoot: false, depth: depth + 1)
                 }
             }
-        }
-        .onAppear { node.loadChildren() }
-        .onChange(of: node.isAvailable) { _, available in
-            if available { node.loadChildren() }
         }
     }
 }

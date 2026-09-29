@@ -3,69 +3,126 @@ import Combine
 import Darwin
 import Foundation
 
+@MainActor
 final class FolderNode: ObservableObject, Identifiable {
     let url: URL
     @Published var children: [FolderNode] = []
-    @Published var isExpanded = false
-    private var didLoad = false
+    @Published private(set) var isExpanded = false
+    @Published private(set) var isAvailable = true
+    @Published private(set) var hasLoadedChildren = false
+    @Published private(set) var isLoadingChildren = false
+    private var needsReload = false
+    private var loadRevision = 0
 
     init(_ url: URL) { self.url = url }
-    var id: URL { url }
+    nonisolated var id: URL { url }
     var name: String { url.lastPathComponent }
-    var isAvailable: Bool { FileManager.default.fileExists(atPath: url.path) }
+
+    func toggleExpansion() {
+        isExpanded.toggle()
+        if isExpanded { loadChildren() }
+    }
 
     func loadChildren() {
-        guard !didLoad, isAvailable else { return }
-        didLoad = true
+        guard !hasLoadedChildren, !isLoadingChildren else { return }
         reloadChildren()
     }
 
     func refreshChildren(of folder: URL) {
-        if url == folder, didLoad { reloadChildren() }
+        if url == folder, hasLoadedChildren { reloadChildren() }
         else { children.forEach { $0.refreshChildren(of: folder) } }
     }
 
     func refreshAvailability() {
-        objectWillChange.send()
+        let url = url
+        Task.detached(priority: .utility) {
+            let available = Self.isDirectory(url)
+            await MainActor.run {
+                self.isAvailable = available
+                if available, self.isExpanded { self.loadChildren() }
+            }
+        }
         children.forEach { $0.refreshAvailability() }
     }
 
     private func reloadChildren() {
-        let keys: Set<URLResourceKey> = [.isDirectoryKey]
-        let urls = (try? FileManager.default.contentsOfDirectory(
-            at: url, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]
-        )) ?? []
-        let existing = Dictionary(uniqueKeysWithValues: children.map { ($0.url, $0) })
-        children = urls.filter { (try? $0.resourceValues(forKeys: keys).isDirectory) == true }
-            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-            .map { existing[$0] ?? FolderNode($0) }
+        guard !isLoadingChildren else {
+            needsReload = true
+            return
+        }
+        isLoadingChildren = true
+        loadRevision += 1
+        let revision = loadRevision
+        let url = url
+        Task.detached(priority: .utility) {
+            let keys: Set<URLResourceKey> = [.isDirectoryKey]
+            let urls = try? FileManager.default.contentsOfDirectory(
+                at: url, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]
+            )
+            let folders = urls?.filter { (try? $0.resourceValues(forKeys: keys).isDirectory) == true }
+                .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+            await MainActor.run {
+                guard self.loadRevision == revision else { return }
+                self.isLoadingChildren = false
+                self.isAvailable = folders != nil
+                if let folders {
+                    let existing = Dictionary(uniqueKeysWithValues: self.children.map { ($0.url, $0) })
+                    self.children = folders.map { existing[$0] ?? FolderNode($0) }
+                    self.hasLoadedChildren = true
+                    if folders.isEmpty { self.isExpanded = false }
+                }
+                if self.needsReload {
+                    self.needsReload = false
+                    self.reloadChildren()
+                }
+            }
+        }
+    }
+
+    nonisolated static func isDirectory(_ url: URL) -> Bool {
+        var isDirectory: ObjCBool = false
+        return url.isFileURL && FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
+            && isDirectory.boolValue
     }
 }
 
+@MainActor
 final class FolderWatcher {
     private var source: DispatchSourceFileSystemObject?
     private var descriptor: Int32 = -1
+    private var revision = 0
 
     func watch(_ url: URL, onChange: @escaping () -> Void) {
         stop()
-        descriptor = open(url.path, O_EVTONLY)
-        guard descriptor >= 0 else { return }
-        let source = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: descriptor, eventMask: [.write, .delete, .rename], queue: .main
-        )
-        source.setEventHandler(handler: onChange)
-        source.setCancelHandler { [descriptor] in close(descriptor) }
-        self.source = source
-        source.resume()
+        let revision = revision
+        Task.detached(priority: .utility) {
+            let descriptor = open(url.path, O_EVTONLY)
+            await MainActor.run {
+                guard self.revision == revision else {
+                    if descriptor >= 0 { close(descriptor) }
+                    return
+                }
+                guard descriptor >= 0 else { return }
+                self.descriptor = descriptor
+                let source = DispatchSource.makeFileSystemObjectSource(
+                    fileDescriptor: descriptor, eventMask: [.write, .delete, .rename], queue: .main
+                )
+                source.setEventHandler(handler: onChange)
+                source.setCancelHandler { close(descriptor) }
+                self.source = source
+                source.resume()
+            }
+        }
     }
 
     func stop() {
+        revision += 1
         source?.cancel()
         source = nil
         descriptor = -1
     }
 
-    deinit { stop() }
+    deinit { source?.cancel() }
 }
 
 @MainActor
@@ -101,6 +158,7 @@ final class BrowserModel: ObservableObject {
     private let defaults: UserDefaults
     private let watcher = FolderWatcher()
     private var scanRevision = 0
+    private var folderSelectionRevision = 0
     private var wrapRevision = 0
 
     var selectedPhoto: Photo? { photos.first { $0.url == selectedURL } }
@@ -114,9 +172,7 @@ final class BrowserModel: ObservableObject {
         roots = (defaults.stringArray(forKey: "favoriteFolders") ?? []).map { FolderNode(URL(fileURLWithPath: $0)) }
         if restoreLastPosition, let path = defaults.string(forKey: "lastFolder") {
             let url = URL(fileURLWithPath: path)
-            if FileManager.default.fileExists(atPath: url.path) {
-                selectFolder(url, restoring: true)
-            }
+            selectFolder(url, restoring: true)
         }
     }
 
@@ -135,17 +191,20 @@ final class BrowserModel: ObservableObject {
     }
 
     func openFolders(_ urls: [URL]) {
-        let folders = urls.map(\.standardizedFileURL).filter { url in
-            var isDirectory: ObjCBool = false
-            return url.isFileURL && FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
-                && isDirectory.boolValue
+        folderSelectionRevision += 1
+        let revision = folderSelectionRevision
+        Task.detached(priority: .userInitiated) {
+            let folders = urls.map(\.standardizedFileURL).filter { FolderNode.isDirectory($0) }
+            await MainActor.run {
+                guard self.folderSelectionRevision == revision else { return }
+                guard let first = folders.first else {
+                    self.errorMessage = "No available folder was provided."
+                    return
+                }
+                folders.forEach(self.pin)
+                self.activateFolder(first, restoring: false)
+            }
         }
-        guard !folders.isEmpty else {
-            errorMessage = "No available folder was provided."
-            return
-        }
-        folders.forEach(pin)
-        selectFolder(folders[0])
     }
 
     func pin(_ url: URL) {
@@ -166,17 +225,25 @@ final class BrowserModel: ObservableObject {
 
     func selectFolder(_ url: URL, restoring: Bool = false) {
         let normalized = url.standardizedFileURL
-        var isDirectory: ObjCBool = false
-        guard normalized.isFileURL,
-              FileManager.default.fileExists(atPath: normalized.path, isDirectory: &isDirectory),
-              isDirectory.boolValue else {
-            errorMessage = "This folder is not available."
-            return
+        folderSelectionRevision += 1
+        let revision = folderSelectionRevision
+        Task.detached(priority: .userInitiated) {
+            let available = FolderNode.isDirectory(normalized)
+            await MainActor.run {
+                guard self.folderSelectionRevision == revision else { return }
+                if available { self.activateFolder(normalized, restoring: restoring) }
+                else if !restoring { self.errorMessage = "This folder is not available." }
+            }
         }
+    }
+
+    private func activateFolder(_ normalized: URL, restoring: Bool) {
         folder = normalized
         defaults.set(normalized.path, forKey: "lastFolder")
         errorMessage = nil
         zoomToActualSize = false
+        ImagePipeline.shared.clear()
+        imageRevision += 1
         photos = []
         selectedURL = nil
         selectedCaptureDate = nil
@@ -212,8 +279,10 @@ final class BrowserModel: ObservableObject {
                 self.isLoading = false
                 switch result {
                 case .success(let photos):
-                    ImagePipeline.shared.clear()
-                    self.imageRevision += 1
+                    if self.photos != photos {
+                        ImagePipeline.shared.clear()
+                        self.imageRevision += 1
+                    }
                     self.photos = photos
                     if restoring, let path = self.defaults.string(forKey: "lastPhoto") {
                         self.selectedURL = photos.first { $0.url.path == path }?.url ?? photos.first?.url

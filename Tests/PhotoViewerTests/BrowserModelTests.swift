@@ -4,7 +4,7 @@ import XCTest
 
 @MainActor
 final class BrowserModelTests: XCTestCase {
-    func testOpeningFoldersPinsAllAndSelectsFirst() throws {
+    func testOpeningFoldersPinsAllAndSelectsFirst() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let first = root.appendingPathComponent("first")
         let second = root.appendingPathComponent("second")
@@ -15,13 +15,14 @@ final class BrowserModelTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
         let model = BrowserModel(defaults: defaults)
         model.openFolders([first, second])
+        await waitUntil { model.folder != nil }
 
         XCTAssertEqual(model.folder, first.standardizedFileURL)
         XCTAssertEqual(model.roots.map(\.url), [first.standardizedFileURL, second.standardizedFileURL])
         XCTAssertNil(model.errorMessage)
     }
 
-    func testOpeningAFileDoesNotPinIt() throws {
+    func testOpeningAFileDoesNotPinIt() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try Data().write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
@@ -29,9 +30,56 @@ final class BrowserModelTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
         let model = BrowserModel(defaults: defaults)
         model.openFolders([file])
+        await waitUntil { model.errorMessage != nil }
 
         XCTAssertNil(model.folder)
         XCTAssertTrue(model.roots.isEmpty)
         XCTAssertNotNil(model.errorMessage)
+    }
+
+    func testLatestFolderSelectionWins() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let first = root.appendingPathComponent("first")
+        let second = root.appendingPathComponent("second")
+        try FileManager.default.createDirectory(at: first, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: second, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let model = BrowserModel(defaults: defaults)
+        model.selectFolder(first)
+        model.selectFolder(second)
+        await waitUntil { model.folder == second.standardizedFileURL }
+        XCTAssertEqual(model.folder, second.standardizedFileURL)
+    }
+
+    func testSidebarLoadsChildFolders() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let child = root.appendingPathComponent("child")
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let node = FolderNode(root)
+        node.toggleExpansion()
+        XCTAssertTrue(node.isExpanded)
+        XCTAssertTrue(node.isLoadingChildren)
+        node.toggleExpansion()
+        XCTAssertFalse(node.isExpanded)
+        await waitUntil { node.children.count == 1 }
+        XCTAssertEqual(node.children.map(\.name), ["child"])
+        XCTAssertTrue(node.hasLoadedChildren)
+        XCTAssertFalse(node.isLoadingChildren)
+        XCTAssertFalse(node.isExpanded)
+
+        node.toggleExpansion()
+        XCTAssertTrue(node.isExpanded)
+        XCTAssertFalse(node.isLoadingChildren)
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async {
+        for _ in 0..<100 {
+            if condition() { return }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
     }
 }

@@ -72,6 +72,7 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
         addItem("Show Selected Photo in Finder", to: fileMenu, action: #selector(showSelectedInFinder),
                 key: "f", modifiers: [.command, .shift])
         addItem("Show Current Folder in Finder", to: fileMenu, action: #selector(showFolderInFinder))
+        addItem("Search Folders", to: fileMenu, action: #selector(searchFolders), key: "f", modifiers: [.command])
         addItem("Remove Current Pinned Folder", to: fileMenu, action: #selector(unpinCurrentFolder))
         fileItem.submenu = fileMenu
         main.addItem(fileItem)
@@ -174,6 +175,7 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
         let key = event.charactersIgnoringModifiers?.lowercased()
         if modifiers == [.command] {
             if key == "o" { model.openFolder(); return true }
+            if key == "f" { searchFolders(); return true }
             if key == "r", model.folder != nil { model.refresh(); return true }
             return false
         }
@@ -187,6 +189,7 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
         }
         if modifiers.contains(.control) || modifiers.contains(.option) { return false }
         if modifiers.contains(.command) { return false }
+        if window.firstResponder is NSTextView { return false }
         if event.characters == "?" { model.showShortcuts = true; return true }
         switch event.keyCode {
         case 49: // space
@@ -244,6 +247,10 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
     @objc private func showShortcuts() { model.showShortcuts = true }
     @objc private func toggleRestoreLastPosition() { model.restoreLastPosition.toggle() }
     @objc private func openFolder() { model.openFolder() }
+    @objc private func searchFolders() {
+        model.showFolderSidebar = true
+        model.folderSearchRequest += 1
+    }
     @objc private func refreshFolder() { if model.folder != nil { model.refresh() } }
     @objc private func toggleSortOrder() { if model.folder != nil { model.toggleSortOrder() } }
     @objc private func showSelectedInFinder() { _ = showSelectedInFinderIfAvailable() }

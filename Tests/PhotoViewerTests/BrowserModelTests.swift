@@ -76,6 +76,21 @@ final class BrowserModelTests: XCTestCase {
         XCTAssertFalse(node.isLoadingChildren)
     }
 
+    func testFolderSearchFindsNestedFoldersWithoutLoadingSidebarRows() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let nested = root.appendingPathComponent("Trips/Alpine Lake")
+        let hidden = root.appendingPathComponent(".hidden/Alpine Secret")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: hidden, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let results = FolderSearch.find("alpine", under: [root, root.appendingPathComponent("Trips")])
+
+        XCTAssertEqual(results.map { $0.url.resolvingSymlinksInPath().standardizedFileURL },
+                       [nested.resolvingSymlinksInPath().standardizedFileURL])
+        XCTAssertEqual(FolderSearch.find("  ", under: [root]).count, 0)
+    }
+
     private func waitUntil(_ condition: () -> Bool) async {
         for _ in 0..<100 {
             if condition() { return }

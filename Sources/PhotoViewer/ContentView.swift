@@ -5,6 +5,10 @@ struct ContentView: View {
     @ObservedObject var model: BrowserModel
     @State private var showGridOptions = false
     @State private var folderSidebarWidth: CGFloat = 245
+    @State private var folderQuery = ""
+    @State private var folderMatches: [FolderSearchResult] = []
+    @State private var isSearchingFolders = false
+    @FocusState private var folderSearchFocused: Bool
 
     var body: some View {
         HStack(spacing: 0) {
@@ -39,6 +43,31 @@ struct ContentView: View {
         } message: {
             Text(model.errorMessage ?? "")
         }
+        .onChange(of: model.folderSearchRequest) { _, _ in folderSearchFocused = true }
+        .task(id: FolderSearchInput(query: folderQuery, roots: model.roots.map(\.url))) {
+            let query = folderQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !query.isEmpty else {
+                folderMatches = []
+                isSearchingFolders = false
+                return
+            }
+            folderMatches = []
+            isSearchingFolders = true
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled else { return }
+            let roots = model.roots.map(\.url)
+            let search = Task.detached(priority: .userInitiated) {
+                FolderSearch.find(query, under: roots)
+            }
+            let matches = await withTaskCancellationHandler {
+                await search.value
+            } onCancel: {
+                search.cancel()
+            }
+            guard !Task.isCancelled else { return }
+            folderMatches = matches
+            isSearchingFolders = false
+        }
     }
 
     private var folderSidebar: some View {
@@ -56,13 +85,82 @@ struct ContentView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 13)
             Divider()
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(model.roots) { root in
-                        FolderTreeRow(node: root, model: model, isRoot: true, depth: 0)
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search folders", text: $folderQuery)
+                    .textFieldStyle(.plain)
+                    .focused($folderSearchFocused)
+                    .accessibilityLabel("Search folders")
+                    .onSubmit {
+                        if let first = folderMatches.first {
+                            model.selectFolder(first.url)
+                            folderSearchFocused = false
+                        }
                     }
+                    .onExitCommand {
+                        folderQuery = ""
+                        folderSearchFocused = false
+                    }
+                if !folderQuery.isEmpty {
+                    Button {
+                        folderQuery = ""
+                        folderSearchFocused = true
+                    } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear folder search")
                 }
-                .padding(8)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 8)
+            Divider()
+            if folderQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(model.roots) { root in
+                            FolderTreeRow(node: root, model: model, isRoot: true, depth: 0)
+                        }
+                    }
+                    .padding(8)
+                }
+            } else if isSearchingFolders {
+                ProgressView("Searching folders…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if folderMatches.isEmpty {
+                Text("No matching folders")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(folderMatches) { match in
+                            Button { model.selectFolder(match.url) } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Label(match.name, systemImage: "folder")
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Text(match.path)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(6)
+                                .contentShape(Rectangle())
+                                .background(model.folder == match.url ? Color.accentColor.opacity(0.18) : .clear,
+                                            in: RoundedRectangle(cornerRadius: 5))
+                            }
+                            .buttonStyle(.plain)
+                            .help(match.path)
+                        }
+                    }
+                    .padding(8)
+                }
             }
             if model.roots.isEmpty {
                 Text("Pin folders for quick access.")
@@ -184,6 +282,7 @@ struct ContentView: View {
             Text("Keyboard shortcuts").font(.title2.bold())
             Grid(alignment: .leading, horizontalSpacing: 35, verticalSpacing: 9) {
                 shortcut("Open folder", "⌘O")
+                shortcut("Search folders", "⌘F")
                 shortcut("Switch grid / photo", "Space / G")
                 shortcut("Move through photos", "← →")
                 shortcut("Move through grid", "Arrow keys")
@@ -215,6 +314,11 @@ struct ContentView: View {
             Text(key).foregroundStyle(.secondary).monospaced()
         }
     }
+}
+
+private struct FolderSearchInput: Hashable {
+    let query: String
+    let roots: [URL]
 }
 
 private struct FolderSidebarResizeHandle: NSViewRepresentable {

@@ -3,6 +3,47 @@ import Combine
 import Darwin
 import Foundation
 
+struct FolderSearchResult: Identifiable {
+    let url: URL
+    let path: String
+
+    var id: URL { url }
+    var name: String { url.lastPathComponent }
+}
+
+enum FolderSearch {
+    nonisolated static func find(_ query: String, under roots: [URL]) -> [FolderSearchResult] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return [] }
+
+        var results: [FolderSearchResult] = []
+        var seen = Set<URL>()
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
+        for root in roots {
+            if Task.isCancelled { break }
+            guard FolderNode.isDirectory(root) else { continue }
+            let rootURL = root.resolvingSymlinksInPath().standardizedFileURL
+            if rootURL.lastPathComponent.localizedStandardContains(term), seen.insert(rootURL).inserted {
+                results.append(FolderSearchResult(url: rootURL, path: rootURL.path))
+            }
+            guard let enumerator = FileManager.default.enumerator(
+                at: rootURL, includingPropertiesForKeys: keys,
+                options: [.skipsHiddenFiles, .skipsPackageDescendants]
+            ) else { continue }
+            for case let url as URL in enumerator {
+                if Task.isCancelled { break }
+                guard let values = try? url.resourceValues(forKeys: Set(keys)), values.isDirectory == true,
+                      values.isSymbolicLink != true else { continue }
+                let normalized = url.standardizedFileURL
+                if normalized.lastPathComponent.localizedStandardContains(term), seen.insert(normalized).inserted {
+                    results.append(FolderSearchResult(url: normalized, path: normalized.path))
+                }
+            }
+        }
+        return results.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+    }
+}
+
 @MainActor
 final class FolderNode: ObservableObject, Identifiable {
     let url: URL
@@ -137,6 +178,7 @@ final class BrowserModel: ObservableObject {
     @Published var showFolderSidebar = true
     @Published var showDetailsSidebar = false
     @Published var showShortcuts = false
+    @Published var folderSearchRequest = 0
     @Published var zoomToActualSize = false
     @Published var thumbnailSize: Double = 170
     @Published var gridColumns = 4

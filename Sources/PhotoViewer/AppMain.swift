@@ -1,12 +1,38 @@
 import AppKit
+import Combine
 import SwiftUI
+
+@MainActor
+private final class BrowserSession {
+    let window: NSWindow
+    let model: BrowserModel
+    var requestedFolder: URL?
+    var titleSubscription: AnyCancellable?
+
+    init(window: NSWindow, model: BrowserModel) {
+        self.window = window
+        self.model = model
+    }
+}
 
 @main
 @MainActor
 final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
-    private let model = BrowserModel()
-    private var window: NSWindow!
+    private var sessions: [ObjectIdentifier: BrowserSession] = [:]
+    private var pendingOpenURLs: [URL] = []
     private var eventMonitor: Any?
+    private func session(for window: NSWindow?) -> BrowserSession? {
+        guard let window else { return nil }
+        let selected = window.tabGroup?.selectedWindow ?? window
+        return sessions[ObjectIdentifier(selected)]
+    }
+    private var activeSession: BrowserSession? {
+        if let session = session(for: NSApp.keyWindow) { return session }
+        if let session = session(for: NSApp.mainWindow) { return session }
+        return sessions.values.first
+    }
+    private var model: BrowserModel { activeSession!.model }
+    private var window: NSWindow { activeSession!.window }
 
     static func main() {
         let app = NSApplication.shared
@@ -17,6 +43,23 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        _ = createWindow(restoreOnLaunch: true)
+        configureMenus()
+        if !pendingOpenURLs.isEmpty {
+            let urls = pendingOpenURLs
+            pendingOpenURLs = []
+            application(NSApp, open: urls)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            self?.handle(event) == true ? nil : event
+        }
+    }
+
+    @discardableResult
+    private func createWindow(opening folder: URL? = nil, tabOf host: NSWindow? = nil,
+                              restoreOnLaunch: Bool = false) -> BrowserSession {
+        let model = BrowserModel(restoreOnLaunch: restoreOnLaunch)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1120, height: 740),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -24,29 +67,75 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
             defer: false
         )
         window.title = "Photo Viewer"
-        window.center()
-        window.setFrameAutosaveName("MainWindow")
+        window.tabbingIdentifier = "PhotoViewerBrowser"
+        window.tabbingMode = .automatic
+        window.isReleasedWhenClosed = false
+        if sessions.isEmpty {
+            window.center()
+            window.setFrameAutosaveName("MainWindow")
+        } else if let previous = activeSession?.window {
+            window.setFrame(previous.frame, display: false)
+            if host == nil { window.cascadeTopLeft(from: previous.frame.origin) }
+        }
         window.contentView = NSHostingView(rootView: ContentView(model: model))
         window.delegate = self
-        window.makeKeyAndOrderFront(nil)
-        self.window = window
-        configureMenus()
-        NSApp.activate(ignoringOtherApps: true)
-        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            self?.handle(event) == true ? nil : event
+        let session = BrowserSession(window: window, model: model)
+        session.titleSubscription = model.$folder.sink { [weak window] folder in
+            let title = folder?.lastPathComponent ?? "Photo Viewer"
+            window?.title = title
+            window?.tab.title = title
         }
+        model.onPinnedFoldersChanged = { [weak self, weak model] urls in
+            guard let self else { return }
+            for other in self.sessions.values where other.model !== model {
+                other.model.syncPinnedFolders(urls)
+            }
+        }
+        sessions[ObjectIdentifier(window)] = session
+        if let host { host.addTabbedWindow(window, ordered: .above) }
+        window.makeKeyAndOrderFront(nil)
+        if let folder {
+            session.requestedFolder = folder
+            model.selectFolder(folder)
+        }
+        return session
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
-    func applicationDidBecomeActive(_ notification: Notification) { model.refreshFolderAvailability() }
-
-    func application(_ application: NSApplication, open urls: [URL]) {
-        model.openFolders(urls)
-        window?.makeKeyAndOrderFront(nil)
+    func applicationDidBecomeActive(_ notification: Notification) {
+        sessions.values.forEach { $0.model.refreshFolderAvailability() }
     }
 
-    func windowDidEnterFullScreen(_ notification: Notification) { model.isFullScreen = true }
-    func windowDidExitFullScreen(_ notification: Notification) { model.isFullScreen = false }
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard !sessions.isEmpty else {
+            pendingOpenURLs.append(contentsOf: urls)
+            return
+        }
+        let folders = urls.map(\.standardizedFileURL).filter { FolderNode.isDirectory($0) }
+        guard let first = folders.first else {
+            activeSession?.model.errorMessage = "No available folder was provided."
+            return
+        }
+        let target = activeSession?.model.folder == nil && activeSession?.requestedFolder == nil
+            ? activeSession! : createWindow(tabOf: activeSession?.window)
+        folders.forEach(target.model.pin)
+        target.requestedFolder = first
+        target.model.selectFolder(first)
+        for folder in folders.dropFirst() { _ = createWindow(opening: folder, tabOf: target.window) }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
+        sessions.removeValue(forKey: ObjectIdentifier(window))
+    }
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
+        sessions[ObjectIdentifier(window)]?.model.isFullScreen = true
+    }
+    func windowDidExitFullScreen(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
+        sessions[ObjectIdentifier(window)]?.model.isFullScreen = false
+    }
 
     private func configureMenus() {
         let main = NSMenu()
@@ -64,6 +153,11 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
 
         let fileItem = NSMenuItem()
         let fileMenu = NSMenu(title: "File")
+        addItem("New Window", to: fileMenu, action: #selector(newWindow), key: "n", modifiers: [.command])
+        addItem("New Tab", to: fileMenu, action: #selector(newTab), key: "t", modifiers: [.command])
+        addItem("Close Tab or Window", to: fileMenu, action: #selector(closeTabOrWindow),
+                key: "w", modifiers: [.command])
+        fileMenu.addItem(.separator())
         addItem("Open Folder…", to: fileMenu, action: #selector(openFolder), key: "o", modifiers: [.command])
         addItem("Show Selected Photo in Finder", to: fileMenu, action: #selector(showSelectedInFinder),
                 key: "f", modifiers: [.command, .shift])
@@ -107,6 +201,32 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
         viewItem.submenu = viewMenu
         main.addItem(viewItem)
 
+        let windowItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(withTitle: "Show Tab Bar", action: #selector(NSWindow.toggleTabBar(_:)),
+                           keyEquivalent: "")
+        windowMenu.addItem(withTitle: "Show All Tabs", action: #selector(NSWindow.toggleTabOverview(_:)),
+                           keyEquivalent: "")
+        windowMenu.addItem(.separator())
+        addItem("Previous Tab", to: windowMenu, action: #selector(previousTab(_:)),
+                key: "\t", modifiers: [.control, .shift])
+        addItem("Next Tab", to: windowMenu, action: #selector(nextTab(_:)),
+                key: "\t", modifiers: [.control])
+        for number in 1...9 {
+            let item = addItem("Select Tab \(number)", to: windowMenu,
+                               action: #selector(selectNumberedTab(_:)),
+                               key: String(number), modifiers: [.command])
+            item.tag = number - 1
+        }
+        windowMenu.addItem(.separator())
+        windowMenu.addItem(withTitle: "Move Tab to New Window", action: #selector(NSWindow.moveTabToNewWindow(_:)),
+                           keyEquivalent: "")
+        windowMenu.addItem(withTitle: "Merge All Windows", action: #selector(NSWindow.mergeAllWindows(_:)),
+                           keyEquivalent: "")
+        windowItem.submenu = windowMenu
+        main.addItem(windowItem)
+        NSApp.windowsMenu = windowMenu
+
         let helpItem = NSMenuItem()
         let helpMenu = NSMenu(title: "Help")
         addItem("Keyboard Shortcuts", to: helpMenu, action: #selector(showShortcuts), key: "?")
@@ -126,8 +246,11 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        guard let activeSession else { return false }
+        let model = activeSession.model
         if model.showShortcuts || model.errorMessage != nil {
             return menuItem.action == #selector(NSApplication.terminate(_:))
+                || menuItem.action == #selector(closeTabOrWindow)
         }
         switch menuItem.action {
         case #selector(toggleRestoreLastPosition):
@@ -165,6 +288,10 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
             return model.selectedPhoto != nil
         case #selector(toggleFullScreen):
             return model.isFullScreen || model.selectedPhoto != nil
+        case #selector(selectNumberedTab(_:)):
+            return activeSession.window.tabGroup?.windows.indices.contains(menuItem.tag) == true
+        case #selector(previousTab(_:)), #selector(nextTab(_:)):
+            return (activeSession.window.tabGroup?.windows.count ?? 0) > 1
         default:
             return true
         }
@@ -172,7 +299,9 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
     }
 
     private func handle(_ event: NSEvent) -> Bool {
-        guard window.isKeyWindow else { return false }
+        guard let activeSession = session(for: NSApp.keyWindow) else { return false }
+        let model = activeSession.model
+        let window = activeSession.window
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if model.showShortcuts {
             if event.keyCode == 53 { model.showShortcuts = false; return true }
@@ -261,6 +390,26 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
             .applicationName: "Photo Viewer",
             .applicationVersion: "0.1.0"
         ])
+    }
+    @objc private func newWindow() { _ = createWindow() }
+    @objc private func newTab() {
+        guard let activeSession else { return }
+        _ = createWindow(tabOf: activeSession.window)
+    }
+    @objc private func closeTabOrWindow() { activeSession?.window.performClose(nil) }
+    @objc private func previousTab(_ sender: NSMenuItem) { cycleTab(by: -1) }
+    @objc private func nextTab(_ sender: NSMenuItem) { cycleTab(by: 1) }
+    private func cycleTab(by offset: Int) {
+        guard let group = activeSession?.window.tabGroup,
+              let selected = group.selectedWindow,
+              let index = group.windows.firstIndex(of: selected), group.windows.count > 1 else { return }
+        let count = group.windows.count
+        group.selectedWindow = group.windows[(index + offset + count) % count]
+    }
+    @objc private func selectNumberedTab(_ sender: NSMenuItem) {
+        guard let group = activeSession?.window.tabGroup,
+              group.windows.indices.contains(sender.tag) else { return }
+        group.selectedWindow = group.windows[sender.tag]
     }
     @objc private func showShortcuts() { model.showShortcuts = true }
     @objc private func toggleRestoreLastPosition() { model.restoreLastPosition.toggle() }

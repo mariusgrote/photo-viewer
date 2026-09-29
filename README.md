@@ -28,9 +28,9 @@ The app icon is composed in Swift from CoreGraphics shapes, gradients, and glass
 
 ## Keyboard
 
-`⌘O` opens and pins a folder. `⌘F` focuses folder search in the left sidebar, including folders inside collapsed pinned folders. Space or `G` switches grid and photo view. Arrow keys navigate, Home and End select the first and last photo, Return opens the selected grid photo, and Escape returns to the grid. `⌘B` and `⌘I` toggle sidebars, and `S` switches sort order. `−` and `+` resize thumbnails in the grid. In photo view, `⌘+` and `⌘−` zoom around the pointer, `⌘0` fits the photo, and a trackpad pinch zooms around the gesture position. You can pan with a drag or two-finger scroll. The photo controls offer zoom steps, Fit, and actual size. `Z` or a double-click toggles actual size, and switching photos resets zoom to Fit. `⌃⌘F` or `F` toggles full screen, `⌘R` refreshes the folder, `⌘⇧F` shows the selected photo in Finder, and `?` opens the shortcut reference.
+`⌘N` opens a new window, `⌘T` adds a native macOS tab to the current window, and `⌘W` closes the current tab or window. `⌃Tab` and `⌃⇧Tab` cycle through tabs, and `⌘1` through `⌘9` select the corresponding tab. macOS uses `⌘Tab` to switch apps. The Window menu has the system tab controls, including Show Tab Bar and Move Tab to New Window. Each tab keeps its own current folder, selected photo, view, and zoom; pinned folders are shared. `⌘O` opens and pins a folder in the current tab. `⌘F` focuses folder search in the left sidebar, including folders inside collapsed pinned folders. Space or `G` switches grid and photo view. Arrow keys navigate, Home and End select the first and last photo, Return opens the selected grid photo, and Escape returns to the grid. `⌘B` and `⌘I` toggle sidebars, and `S` switches sort order. `−` and `+` resize thumbnails in the grid. In photo view, `⌘+` and `⌘−` zoom around the pointer, `⌘0` fits the photo, and a trackpad pinch zooms around the gesture position. You can pan with a drag or two-finger scroll. The photo controls offer zoom steps, Fit, and actual size. `Z` or a double-click toggles actual size, and switching photos resets zoom to Fit. `⌃⌘F` or `F` toggles full screen, `⌘R` refreshes the folder, `⌘⇧F` shows the selected photo in Finder, and `?` opens the shortcut reference.
 
-You can also open a folder with Photo Viewer from Finder. If you select several folders, the app pins all of them and displays the first.
+You can also open a folder with Photo Viewer from Finder. If you select several folders, the app pins all of them and opens each in its own tab.
 
 ## Design
 
@@ -38,4 +38,4 @@ See [product decisions](docs/decisions.md), [domain language](CONTEXT.md), and [
 
 ## Verification status
 
-The automated tests cover folder-only scanning, natural filename order, capture-date fallback, and navigation wrap. The app compiles and launches in this environment. A display screenshot and manual interaction check were unavailable here, so the rendered layout and keyboard flow still need a desktop pass before a public release.
+The automated tests cover folder-only scanning, natural filename order, capture-date fallback, navigation wrap, and independent browser state with shared pinned folders. The release app builds in this environment. Native tab switching, window controls, and Finder opening still need a desktop interaction check.

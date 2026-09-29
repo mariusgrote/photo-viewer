@@ -281,6 +281,10 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 18) {
             Text("Keyboard shortcuts").font(.title2.bold())
             Grid(alignment: .leading, horizontalSpacing: 35, verticalSpacing: 9) {
+                shortcut("New window / tab", "⌘N / ⌘T")
+                shortcut("Close tab or window", "⌘W")
+                shortcut("Next / previous tab", "⌃Tab / ⌃⇧Tab")
+                shortcut("Select tab 1–9", "⌘1–⌘9")
                 shortcut("Open folder", "⌘O")
                 shortcut("Search folders", "⌘F")
                 shortcut("Switch grid / photo", "Space / G")

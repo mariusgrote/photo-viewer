@@ -23,3 +23,6 @@ _Avoid_: Contact sheet
 **Photo view**:
 The large view of one selected photo, with the folder tree still available in the normal window.
 _Avoid_: Slideshow
+
+**Browser tab**:
+A browsing position with its own current folder, selected photo, grid or photo view, and zoom. Pinned folders are available in every browser tab.

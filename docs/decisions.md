@@ -14,4 +14,5 @@
 - Photo view preloads nearby images at display resolution. A cached thumbnail serves as an immediate preview if the full image is still decoding.
 - Finder changes in the current folder update the photo set.
 - Frequent viewing actions use keyboard shortcuts. The `?` panel lists them.
-- Timed slideshow, editing, and multiple windows are outside the first release.
+- Windows and native macOS tabs each keep independent browsing state. Pinned folders are shared across them. Opening several folders from Finder creates one tab per folder.
+- Timed slideshow and editing are outside the first release.

@@ -61,6 +61,37 @@ final class BrowserModelTests: XCTestCase {
         XCTAssertNotNil(model.errorMessage)
     }
 
+    func testSeparateBrowsersKeepSelectionIndependentAndSharePinnedFolders() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let first = root.appendingPathComponent("first")
+        let second = root.appendingPathComponent("second")
+        try FileManager.default.createDirectory(at: first, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: second, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let left = BrowserModel(defaults: defaults, restoreOnLaunch: false)
+        let right = BrowserModel(defaults: defaults, restoreOnLaunch: false)
+        left.onPinnedFoldersChanged = { right.syncPinnedFolders($0) }
+        right.onPinnedFoldersChanged = { left.syncPinnedFolders($0) }
+
+        left.pin(first)
+        let firstNode = try XCTUnwrap(left.roots.first)
+        XCTAssertEqual(right.roots.map(\.url), [first.standardizedFileURL])
+        right.pin(second)
+        XCTAssertTrue(left.roots.first === firstNode)
+        XCTAssertEqual(left.roots.map(\.url), [first.standardizedFileURL, second.standardizedFileURL])
+
+        left.selectFolder(first)
+        right.selectFolder(second)
+        await waitUntil { left.folder != nil && right.folder != nil }
+        XCTAssertEqual(left.folder, first.standardizedFileURL)
+        XCTAssertEqual(right.folder, second.standardizedFileURL)
+        left.unpin(first)
+        XCTAssertEqual(right.roots.map(\.url), [second.standardizedFileURL])
+        XCTAssertEqual(right.folder, second.standardizedFileURL)
+    }
+
     func testLatestFolderSelectionWins() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let first = root.appendingPathComponent("first")

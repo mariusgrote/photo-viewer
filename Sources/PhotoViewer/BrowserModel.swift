@@ -203,17 +203,18 @@ final class BrowserModel: ObservableObject {
     private var scanRevision = 0
     private var folderSelectionRevision = 0
     private var wrapRevision = 0
+    var onPinnedFoldersChanged: (([URL]) -> Void)?
 
     var selectedPhoto: Photo? { photos.first { $0.url == selectedURL } }
     var selectedIndex: Int { photos.firstIndex { $0.url == selectedURL } ?? 0 }
     var selectedDisplayDate: Date? { selectedCaptureDate ?? selectedPhoto?.modifiedAt }
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, restoreOnLaunch: Bool = true) {
         self.defaults = defaults
         restoreLastPosition = defaults.bool(forKey: "restoreLastPosition")
         sortOrder = PhotoSort(rawValue: defaults.string(forKey: "sortOrder") ?? "") ?? .filename
         roots = (defaults.stringArray(forKey: "favoriteFolders") ?? []).map { FolderNode(URL(fileURLWithPath: $0)) }
-        if restoreLastPosition, let path = defaults.string(forKey: "lastFolder") {
+        if restoreOnLaunch && restoreLastPosition, let path = defaults.string(forKey: "lastFolder") {
             let url = URL(fileURLWithPath: path)
             selectFolder(url, restoring: true)
         }
@@ -258,12 +259,19 @@ final class BrowserModel: ObservableObject {
     }
 
     func unpin(_ url: URL) {
-        roots.removeAll { $0.url == url }
+        let normalized = url.standardizedFileURL
+        roots.removeAll { $0.url == normalized }
         saveRoots()
     }
 
     private func saveRoots() {
         defaults.set(roots.map { $0.url.path }, forKey: "favoriteFolders")
+        onPinnedFoldersChanged?(roots.map(\.url))
+    }
+
+    func syncPinnedFolders(_ urls: [URL]) {
+        let existing = Dictionary(uniqueKeysWithValues: roots.map { ($0.url, $0) })
+        roots = urls.map { existing[$0] ?? FolderNode($0) }
     }
 
     func selectFolder(_ url: URL, restoring: Bool = false) {

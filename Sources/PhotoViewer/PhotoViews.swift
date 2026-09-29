@@ -5,6 +5,7 @@ struct PhotoViewerView: View {
     @ObservedObject var model: BrowserModel
     @State private var image: NSImage?
     @State private var loadedKey: String?
+    @State private var loadedURL: URL?
     @State private var showFullScreenInfo = false
     @State private var overlayRevision = 0
 
@@ -18,24 +19,18 @@ struct PhotoViewerView: View {
             let previewImage = photo.flatMap {
                 ImagePipeline.shared.cachedImage(at: $0.url, maxPixel: Int(model.thumbnailSize * 2))
             }
+            let fallbackImage = loadedURL == photo?.url ? image : nil
             ZStack {
                 Color.black
-                if let image = visibleImage ?? previewImage {
-                    if model.zoomToActualSize && visibleImage != nil {
-                        ScrollView([.horizontal, .vertical]) {
-                            let scale = NSScreen.main?.backingScaleFactor ?? 2
-                            Image(nsImage: image)
-                                .resizable()
-                                .frame(width: image.size.width / scale,
-                                       height: image.size.height / scale)
-                                .frame(minWidth: geometry.size.width, minHeight: geometry.size.height)
-                        }
-                    } else {
-                        Image(nsImage: image)
-                            .resizable()
-                            .scaledToFit()
-                            .padding(model.isFullScreen ? 0 : 12)
-                    }
+                if let photo, let image = visibleImage ?? fallbackImage ?? previewImage {
+                    ZoomablePhotoView(image: image, photoID: photo.url,
+                                      actualSize: model.zoomToActualSize,
+                                      zoomScale: model.zoomScale,
+                                      isOriginal: maxPixel == 0 && visibleImage != nil,
+                                      isFullScreen: model.isFullScreen,
+                                      onZoom: model.setZoomScale,
+                                      onDoubleClick: model.toggleZoom)
+                        .clipped()
                 } else {
                     ProgressView().tint(.white)
                 }
@@ -68,7 +63,17 @@ struct PhotoViewerView: View {
                     .background(.black.opacity(0.68))
                 }
             }
-            .onTapGesture(count: 2) { model.toggleZoom() }
+            .overlay(alignment: .topTrailing) {
+                if !model.isFullScreen || showFullScreenInfo {
+                    zoomControls
+                        .font(.caption)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 8))
+                        .padding(12)
+                }
+            }
             .onContinuousHover { phase in
                 if model.isFullScreen, case .active = phase { revealFullScreenInfo() }
             }
@@ -79,11 +84,12 @@ struct PhotoViewerView: View {
                 guard model.isSingleView || model.isFullScreen, let photo else { return }
                 let nearby = nearbyPhotoURLs()
                 async let current = ImagePipeline.shared.image(at: photo.url, maxPixel: maxPixel)
-                let previewPixelSize = model.zoomToActualSize ? fitPixelSize(in: geometry.size) : maxPixel
+                let previewPixelSize = maxPixel == 0 ? fitPixelSize(in: geometry.size) : maxPixel
                 ImagePipeline.shared.prefetch(nearby, maxPixel: previewPixelSize)
                 let loaded = await current
                 if !Task.isCancelled {
                     loadedKey = imageKey
+                    loadedURL = photo.url
                     image = loaded
                 }
             }
@@ -91,8 +97,32 @@ struct PhotoViewerView: View {
     }
 
     private func displayPixelSize(in size: CGSize) -> Int {
-        guard !model.zoomToActualSize else { return 0 }
+        guard !model.zoomToActualSize && model.zoomScale == 1 else { return 0 }
         return fitPixelSize(in: size)
+    }
+
+    private var zoomControls: some View {
+        HStack(spacing: 6) {
+            Button { model.zoomOut() } label: { Image(systemName: "minus.magnifyingglass") }
+                .disabled(!model.zoomToActualSize && model.zoomScale <= 1)
+                .help("Zoom out (⌘−)")
+                .accessibilityLabel("Zoom out")
+            Text(model.zoomToActualSize
+                 ? "\(Int(model.zoomScale * 100))% actual"
+                 : model.zoomScale == 1 ? "Fit" : "\(Int(model.zoomScale * 100))% fit")
+                .monospacedDigit()
+                .frame(minWidth: 70)
+            Button { model.zoomIn() } label: { Image(systemName: "plus.magnifyingglass") }
+                .disabled(model.zoomScale >= 8)
+                .help("Zoom in (⌘+)")
+                .accessibilityLabel("Zoom in")
+            Button { model.resetZoom() } label: { Text("Fit") }
+                .disabled(!model.zoomToActualSize && model.zoomScale == 1)
+                .help("Fit photo to window (⌘0)")
+            Button { model.toggleZoom() } label: { Text("1:1") }
+                .help("Toggle actual size (Z)")
+        }
+        .buttonStyle(.borderless)
     }
 
     private func fitPixelSize(in size: CGSize) -> Int {

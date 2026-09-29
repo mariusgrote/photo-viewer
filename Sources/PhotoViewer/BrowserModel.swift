@@ -180,6 +180,7 @@ final class BrowserModel: ObservableObject {
     @Published var showShortcuts = false
     @Published var folderSearchRequest = 0
     @Published var zoomToActualSize = false
+    @Published var zoomScale = 1.0
     @Published var thumbnailSize: Double = 170
     @Published var gridColumns = 4
     @Published var keyboardSelectionRevision = 0
@@ -284,6 +285,7 @@ final class BrowserModel: ObservableObject {
         defaults.set(normalized.path, forKey: "lastFolder")
         errorMessage = nil
         zoomToActualSize = false
+        zoomScale = 1
         ImagePipeline.shared.clear()
         imageRevision += 1
         photos = []
@@ -333,6 +335,7 @@ final class BrowserModel: ObservableObject {
                         self.selectedURL = photos.first { $0.url == previous }?.url ?? photos.first?.url
                     }
                     if photos.isEmpty { self.isSingleView = false }
+                    if self.selectedURL != previous { self.resetZoom() }
                     self.loadSelectedCaptureDate()
                     self.savePosition()
                 case .failure(let error):
@@ -346,6 +349,7 @@ final class BrowserModel: ObservableObject {
 
     func selectPhoto(_ url: URL) {
         guard photos.contains(where: { $0.url == url }) else { return }
+        if selectedURL != url { resetZoom() }
         selectedURL = url
         loadSelectedCaptureDate()
         savePosition()
@@ -359,7 +363,7 @@ final class BrowserModel: ObservableObject {
 
     func showGrid() {
         isSingleView = false
-        zoomToActualSize = false
+        resetZoom()
         savePosition()
     }
 
@@ -402,7 +406,25 @@ final class BrowserModel: ObservableObject {
         sortOrder = sortOrder == .filename ? .captureDate : .filename
     }
 
-    func toggleZoom() { zoomToActualSize.toggle() }
+    func toggleZoom() {
+        zoomToActualSize.toggle()
+        zoomScale = 1
+    }
+
+    func zoomIn() { zoomScale = min(8, zoomScale * 1.25) }
+
+    func zoomOut() {
+        zoomScale = max(zoomToActualSize ? 0.25 : 1, zoomScale / 1.25)
+    }
+
+    func setZoomScale(_ scale: Double) {
+        zoomScale = min(8, max(zoomToActualSize ? 0.25 : 1, scale))
+    }
+
+    func resetZoom() {
+        zoomToActualSize = false
+        zoomScale = 1
+    }
 
     func refreshFolderAvailability() {
         roots.forEach { $0.refreshAvailability() }

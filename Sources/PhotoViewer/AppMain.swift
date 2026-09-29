@@ -98,9 +98,12 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
         addItem("Toggle Details", to: viewMenu, action: #selector(toggleDetails), key: "i")
         viewMenu.addItem(.separator())
         addItem("Actual Size / Fit", to: viewMenu, action: #selector(toggleZoom), key: "z")
+        addItem("Zoom In", to: viewMenu, action: #selector(zoomIn), key: "+", modifiers: [.command])
+        addItem("Zoom Out", to: viewMenu, action: #selector(zoomOut), key: "-", modifiers: [.command])
+        addItem("Fit Photo to Window", to: viewMenu, action: #selector(resetZoom), key: "0", modifiers: [.command])
         addItem("Switch Sort Order", to: viewMenu, action: #selector(toggleSortOrder), key: "s")
-        addItem("Smaller Thumbnails", to: viewMenu, action: #selector(smallerThumbnails), key: "-")
-        addItem("Larger Thumbnails", to: viewMenu, action: #selector(largerThumbnails), key: "+")
+        addItem("Smaller Thumbnails", to: viewMenu, action: #selector(smallerThumbnails))
+        addItem("Larger Thumbnails", to: viewMenu, action: #selector(largerThumbnails))
         addItem("Refresh Folder", to: viewMenu, action: #selector(refreshFolder), key: "r", modifiers: [.command])
         viewMenu.addItem(.separator())
         addItem("Full Screen", to: viewMenu, action: #selector(toggleFullScreen), key: "f",
@@ -140,6 +143,14 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
         case #selector(toggleZoom):
             menuItem.state = model.zoomToActualSize ? .on : .off
             return model.isSingleView || model.isFullScreen
+        case #selector(zoomIn):
+            return (model.isSingleView || model.isFullScreen) && model.zoomScale < 8
+        case #selector(zoomOut):
+            return (model.isSingleView || model.isFullScreen)
+                && (model.zoomToActualSize || model.zoomScale > 1)
+        case #selector(resetZoom):
+            return (model.isSingleView || model.isFullScreen)
+                && (model.zoomToActualSize || model.zoomScale > 1)
         case #selector(showSelectedInFinder), #selector(openSelectedPhoto):
             return model.selectedPhoto != nil
         case #selector(showFolderInFinder), #selector(refreshFolder), #selector(toggleSortOrder):
@@ -174,12 +185,21 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
         if model.errorMessage != nil { return false }
         let key = event.charactersIgnoringModifiers?.lowercased()
         if modifiers == [.command] {
+            if model.isSingleView || model.isFullScreen {
+                if key == "+" || key == "=" { model.zoomIn(); return true }
+                if key == "-" { model.zoomOut(); return true }
+                if key == "0" { model.resetZoom(); return true }
+            }
             if key == "o" { model.openFolder(); return true }
             if key == "f" { searchFolders(); return true }
             if key == "r", model.folder != nil { model.refresh(); return true }
             return false
         }
         if modifiers == [.command, .shift] {
+            if (model.isSingleView || model.isFullScreen), key == "+" || key == "=" {
+                model.zoomIn()
+                return true
+            }
             if key == "f" { return showSelectedInFinderIfAvailable() }
             return false
         }
@@ -225,10 +245,12 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
         case "f": toggleFullScreen()
         case "s": if model.folder != nil { model.toggleSortOrder() } else { return false }
         case "-":
-            if !model.isSingleView && model.folder != nil { model.adjustThumbnailSize(by: -20) }
+            if model.isSingleView || model.isFullScreen { model.zoomOut() }
+            else if model.folder != nil { model.adjustThumbnailSize(by: -20) }
             else { return false }
         case "=", "+":
-            if !model.isSingleView && model.folder != nil { model.adjustThumbnailSize(by: 20) }
+            if model.isSingleView || model.isFullScreen { model.zoomIn() }
+            else if model.folder != nil { model.adjustThumbnailSize(by: 20) }
             else { return false }
         case "/":
             if modifiers.contains(.shift) { model.showShortcuts = true }
@@ -291,6 +313,9 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
     @objc private func toggleFolders() { model.showFolderSidebar.toggle() }
     @objc private func toggleDetails() { model.showDetailsSidebar.toggle() }
     @objc private func toggleZoom() { model.toggleZoom() }
+    @objc private func zoomIn() { model.zoomIn() }
+    @objc private func zoomOut() { model.zoomOut() }
+    @objc private func resetZoom() { model.resetZoom() }
     @objc private func toggleFullScreen() {
         guard model.isFullScreen || model.selectedPhoto != nil else { return }
         if !model.isSingleView { model.openSelectedPhoto() }

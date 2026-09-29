@@ -28,7 +28,7 @@ The app icon is drawn by [MakeIcon.swift](scripts/MakeIcon.swift). Run `./script
 
 ## Keyboard
 
-`⌘O` opens and pins a folder. `⌘F` focuses folder search in the left sidebar, including folders inside collapsed pinned folders. Space or `G` switches grid and photo view. Arrow keys navigate, Home and End select the first and last photo, Return opens the selected grid photo, and Escape returns to the grid. `B` and `I` toggle sidebars, `S` switches sort order, and `−` and `+` resize grid thumbnails. `Z` toggles actual size, `⌃⌘F` or `F` toggles full screen, `⌘R` refreshes the folder, `⌘⇧F` shows the selected photo in Finder, and `?` opens the shortcut reference.
+`⌘O` opens and pins a folder. `⌘F` focuses folder search in the left sidebar, including folders inside collapsed pinned folders. Space or `G` switches grid and photo view. Arrow keys navigate, Home and End select the first and last photo, Return opens the selected grid photo, and Escape returns to the grid. `B` and `I` toggle sidebars, and `S` switches sort order. `−` and `+` resize thumbnails in the grid. In photo view, `⌘+` and `⌘−` zoom around the pointer, `⌘0` fits the photo, and a trackpad pinch zooms around the gesture position. You can pan with a drag or two-finger scroll. The photo controls offer zoom steps, Fit, and actual size. `Z` or a double-click toggles actual size, and switching photos resets zoom to Fit. `⌃⌘F` or `F` toggles full screen, `⌘R` refreshes the folder, `⌘⇧F` shows the selected photo in Finder, and `?` opens the shortcut reference.
 
 You can also open a folder with Photo Viewer from Finder. If you select several folders, the app pins all of them and displays the first.
 

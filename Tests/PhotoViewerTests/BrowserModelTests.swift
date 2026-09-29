@@ -4,6 +4,30 @@ import XCTest
 
 @MainActor
 final class BrowserModelTests: XCTestCase {
+    func testZoomStepsAndPhotoChangeResetToFit() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let model = BrowserModel(defaults: defaults)
+        let first = URL(fileURLWithPath: "/tmp/first.jpg")
+        let second = URL(fileURLWithPath: "/tmp/second.jpg")
+        model.photos = [
+            Photo(url: first, modifiedAt: nil, capturedAt: nil),
+            Photo(url: second, modifiedAt: nil, capturedAt: nil)
+        ]
+        model.selectPhoto(first)
+
+        model.zoomIn()
+        XCTAssertEqual(model.zoomScale, 1.25)
+        model.zoomOut()
+        XCTAssertEqual(model.zoomScale, 1)
+        model.toggleZoom()
+        XCTAssertTrue(model.zoomToActualSize)
+        model.setZoomScale(2)
+
+        model.selectPhoto(second)
+        XCTAssertFalse(model.zoomToActualSize)
+        XCTAssertEqual(model.zoomScale, 1)
+    }
+
     func testOpeningFoldersPinsAllAndSelectsFirst() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let first = root.appendingPathComponent("first")

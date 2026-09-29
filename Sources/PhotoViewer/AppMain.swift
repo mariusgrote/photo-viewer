@@ -56,6 +56,9 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let fileItem = NSMenuItem()
         let fileMenu = NSMenu(title: "File")
         fileMenu.addItem(withTitle: "Open Folder…", action: #selector(openFolder), keyEquivalent: "o").target = self
+        fileMenu.addItem(withTitle: "Show Selected Photo in Finder", action: #selector(showSelectedInFinder),
+                         keyEquivalent: "f").target = self
+        fileMenu.items.last?.keyEquivalentModifierMask = [.command, .shift]
         fileItem.submenu = fileMenu
         main.addItem(fileItem)
 
@@ -65,6 +68,8 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate {
         viewMenu.addItem(withTitle: "Toggle Folders", action: #selector(toggleFolders), keyEquivalent: "").target = self
         viewMenu.addItem(withTitle: "Toggle Details", action: #selector(toggleDetails), keyEquivalent: "").target = self
         viewMenu.addItem(withTitle: "Actual Size / Fit", action: #selector(toggleZoom), keyEquivalent: "").target = self
+        viewMenu.addItem(withTitle: "Refresh Folder", action: #selector(refreshFolder), keyEquivalent: "r").target = self
+        viewMenu.addItem(withTitle: "Switch Sort Order", action: #selector(toggleSortOrder), keyEquivalent: "").target = self
         let fullScreenItem = viewMenu.addItem(withTitle: "Full Screen", action: #selector(toggleFullScreen), keyEquivalent: "f")
         fullScreenItem.target = self
         fullScreenItem.keyEquivalentModifierMask = [.command, .control]
@@ -82,18 +87,25 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func handle(_ event: NSEvent) -> Bool {
         guard window.isKeyWindow else { return false }
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if model.showShortcuts {
             if event.keyCode == 53 { model.showShortcuts = false; return true }
             return false
         }
-        if modifiers.contains(.command) {
-            if event.charactersIgnoringModifiers?.lowercased() == "o" {
-                model.openFolder(); return true
-            }
+        if model.errorMessage != nil { return false }
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if modifiers == [.command] {
+            if key == "o" { model.openFolder(); return true }
+            if key == "r", model.folder != nil { model.refresh(); return true }
+            return false
+        }
+        if modifiers == [.command, .shift] {
+            if key == "f" { return showSelectedInFinderIfAvailable() }
             return false
         }
         if modifiers.contains(.control) || modifiers.contains(.option) { return false }
+        if modifiers.contains(.command) { return false }
+        if event.characters == "?" { model.showShortcuts = true; return true }
         switch event.keyCode {
         case 49: // space
             toggleBrowsingView()
@@ -113,17 +125,29 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case 36: // return
             if !model.isSingleView { model.openSelectedPhoto(); return true }
         case 53: // escape
-            if model.showShortcuts { model.showShortcuts = false; return true }
             if model.isSingleView && !model.isFullScreen { model.showGrid(); return true }
+        case 115: // home
+            if !model.photos.isEmpty { model.selectBoundaryPhoto(last: false); return true }
+        case 119: // end
+            if !model.photos.isEmpty { model.selectBoundaryPhoto(last: true); return true }
         default: break
         }
-        switch event.charactersIgnoringModifiers?.lowercased() {
+        switch key {
         case "g": toggleBrowsingView()
         case "b": model.showFolderSidebar.toggle()
         case "i": model.showDetailsSidebar.toggle()
         case "z": if model.isSingleView || model.isFullScreen { model.toggleZoom() }
         case "f": toggleFullScreen()
-        case "/": if modifiers.contains(.shift) { model.showShortcuts = true } else { return false }
+        case "s": if model.folder != nil { model.toggleSortOrder() } else { return false }
+        case "-":
+            if !model.isSingleView && model.folder != nil { model.adjustThumbnailSize(by: -20) }
+            else { return false }
+        case "=", "+":
+            if !model.isSingleView && model.folder != nil { model.adjustThumbnailSize(by: 20) }
+            else { return false }
+        case "/":
+            if modifiers.contains(.shift) { model.showShortcuts = true }
+            else { return false }
         default: return false
         }
         return true
@@ -137,6 +161,14 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc private func showShortcuts() { model.showShortcuts = true }
     @objc private func openFolder() { model.openFolder() }
+    @objc private func refreshFolder() { if model.folder != nil { model.refresh() } }
+    @objc private func toggleSortOrder() { if model.folder != nil { model.toggleSortOrder() } }
+    @objc private func showSelectedInFinder() { _ = showSelectedInFinderIfAvailable() }
+    private func showSelectedInFinderIfAvailable() -> Bool {
+        guard let photo = model.selectedPhoto else { return false }
+        NSWorkspace.shared.activateFileViewerSelecting([photo.url])
+        return true
+    }
     @objc private func toggleView() { toggleBrowsingView() }
     private func toggleBrowsingView() {
         if model.isFullScreen {

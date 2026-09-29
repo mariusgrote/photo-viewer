@@ -22,7 +22,7 @@ The app icon is generated from [AppIcon.svg](Assets/AppIcon.svg). To rebuild the
 
 ## Keyboard
 
-`⌘O` opens and pins a folder. Space or `G` switches grid and photo view, arrow keys navigate, Return opens the selected grid photo, and Escape returns to the grid. `B` and `I` toggle sidebars, `Z` toggles actual size, `F` enters full screen, and `?` opens the shortcut reference.
+`⌘O` opens and pins a folder. Space or `G` switches grid and photo view. Arrow keys navigate, Home and End select the first and last photo, Return opens the selected grid photo, and Escape returns to the grid. `B` and `I` toggle sidebars, `S` switches sort order, and `−` and `+` resize grid thumbnails. `Z` toggles actual size, `F` toggles full screen, `⌘R` refreshes the folder, `⌘⇧F` shows the selected photo in Finder, and `?` opens the shortcut reference.
 
 ## Design
 

@@ -260,6 +260,20 @@ final class BrowserModel: ObservableObject {
         keyboardSelectionRevision += 1
     }
 
+    func selectBoundaryPhoto(last: Bool) {
+        guard let photo = last ? photos.last : photos.first else { return }
+        selectPhoto(photo.url)
+        if !isSingleView { keyboardSelectionRevision += 1 }
+    }
+
+    func adjustThumbnailSize(by amount: Double) {
+        thumbnailSize = min(280, max(110, thumbnailSize + amount))
+    }
+
+    func toggleSortOrder() {
+        sortOrder = sortOrder == .filename ? .captureDate : .filename
+    }
+
     func toggleZoom() { zoomToActualSize.toggle() }
 
     func refreshFolderAvailability() {

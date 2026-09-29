@@ -99,7 +99,7 @@ struct ContentView: View {
                 Button { showGridOptions.toggle() } label: {
                     Image(systemName: "slider.horizontal.3")
                 }
-                .help("Grid options")
+                .help("Grid options (S to switch sort, − / + to resize thumbnails)")
                 .accessibilityLabel("Grid options")
                 .popover(isPresented: $showGridOptions) {
                     VStack(alignment: .leading, spacing: 14) {
@@ -184,10 +184,15 @@ struct ContentView: View {
                 shortcut("Switch grid / photo", "Space / G")
                 shortcut("Move through photos", "← →")
                 shortcut("Move through grid", "Arrow keys")
+                shortcut("First / last photo", "Home / End")
                 shortcut("Open selection / return to grid", "Return / Escape")
                 shortcut("Toggle folders / details", "B / I")
+                shortcut("Switch sort order", "S")
+                shortcut("Resize thumbnails", "− / +")
                 shortcut("Actual size / fit", "Z")
                 shortcut("Full screen", "F")
+                shortcut("Refresh folder", "⌘R")
+                shortcut("Show selection in Finder", "⌘⇧F")
                 shortcut("Shortcuts", "?")
             }
             HStack {

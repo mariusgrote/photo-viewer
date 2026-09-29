@@ -177,7 +177,7 @@ struct ContentView: View {
             Button { model.showFolderSidebar.toggle() } label: {
                 Image(systemName: "sidebar.left")
             }
-            .help("Toggle folders (B)")
+            .help("Toggle folders (⌘B)")
             .accessibilityLabel("Toggle folders")
             Divider().frame(height: 18)
             Button { model.showGrid() } label: { Image(systemName: "square.grid.3x3") }
@@ -222,7 +222,7 @@ struct ContentView: View {
             Button { model.showDetailsSidebar.toggle() } label: {
                 Image(systemName: "sidebar.right")
             }
-            .help("Toggle details (I)")
+            .help("Toggle details (⌘I)")
             .accessibilityLabel("Toggle details")
             Button { model.showShortcuts = true } label: {
                 Image(systemName: "questionmark.circle")
@@ -288,7 +288,7 @@ struct ContentView: View {
                 shortcut("Move through grid", "Arrow keys")
                 shortcut("First / last photo", "Home / End")
                 shortcut("Open selection / return to grid", "Return / Escape")
-                shortcut("Toggle folders / details", "B / I")
+                shortcut("Toggle folders / details", "⌘B / ⌘I")
                 shortcut("Switch sort order", "S")
                 shortcut("Resize thumbnails in grid", "− / +")
                 shortcut("Zoom photo in / out", "⌘+ / ⌘− or pinch")

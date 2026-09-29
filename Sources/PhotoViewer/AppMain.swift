@@ -94,8 +94,8 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
         addItem("Switch Grid / Photo", to: viewMenu, action: #selector(toggleView), key: " ")
-        addItem("Toggle Folders", to: viewMenu, action: #selector(toggleFolders), key: "b")
-        addItem("Toggle Details", to: viewMenu, action: #selector(toggleDetails), key: "i")
+        addItem("Toggle Folders", to: viewMenu, action: #selector(toggleFolders), key: "b", modifiers: [.command])
+        addItem("Toggle Details", to: viewMenu, action: #selector(toggleDetails), key: "i", modifiers: [.command])
         viewMenu.addItem(.separator())
         addItem("Actual Size / Fit", to: viewMenu, action: #selector(toggleZoom), key: "z")
         addItem("Zoom In", to: viewMenu, action: #selector(zoomIn), key: "+", modifiers: [.command])
@@ -192,6 +192,8 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
             }
             if key == "o" { model.openFolder(); return true }
             if key == "f" { searchFolders(); return true }
+            if key == "b" { model.showFolderSidebar.toggle(); return true }
+            if key == "i" { model.showDetailsSidebar.toggle(); return true }
             if key == "r", model.folder != nil { model.refresh(); return true }
             return false
         }
@@ -239,8 +241,6 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
         }
         switch key {
         case "g": toggleBrowsingView()
-        case "b": model.showFolderSidebar.toggle()
-        case "i": model.showDetailsSidebar.toggle()
         case "z": if model.isSingleView || model.isFullScreen { model.toggleZoom() }
         case "f": toggleFullScreen()
         case "s": if model.folder != nil { model.toggleSortOrder() } else { return false }

@@ -56,7 +56,7 @@ struct ContentView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     ForEach(model.roots) { root in
-                        FolderTreeRow(node: root, model: model, isRoot: true)
+                        FolderTreeRow(node: root, model: model, isRoot: true, depth: 0)
                     }
                 }
                 .padding(8)
@@ -80,11 +80,11 @@ struct ContentView: View {
             .accessibilityLabel("Toggle folders")
             Divider().frame(height: 18)
             Button { model.showGrid() } label: { Image(systemName: "square.grid.3x3") }
-                .help("Grid view (G)")
+                .help("Grid view (Space or G)")
                 .disabled(model.folder == nil)
                 .accessibilityLabel("Grid view")
             Button { model.openSelectedPhoto() } label: { Image(systemName: "photo") }
-                .help("Photo view (G)")
+                .help("Photo view (Space or G)")
                 .disabled(model.selectedPhoto == nil)
                 .accessibilityLabel("Photo view")
             if let folder = model.folder {
@@ -181,7 +181,7 @@ struct ContentView: View {
             Text("Keyboard shortcuts").font(.title2.bold())
             Grid(alignment: .leading, horizontalSpacing: 35, verticalSpacing: 9) {
                 shortcut("Open folder", "⌘O")
-                shortcut("Switch grid / photo", "G")
+                shortcut("Switch grid / photo", "Space / G")
                 shortcut("Move through photos", "← →")
                 shortcut("Move through grid", "Arrow keys")
                 shortcut("Open selection / return to grid", "Return / Escape")
@@ -213,38 +213,52 @@ private struct FolderTreeRow: View {
     @ObservedObject var node: FolderNode
     @ObservedObject var model: BrowserModel
     let isRoot: Bool
+    let depth: Int
 
     var body: some View {
-        DisclosureGroup(isExpanded: $node.isExpanded) {
-            ForEach(node.children) { child in
-                FolderTreeRow(node: child, model: model, isRoot: false)
-            }
-        } label: {
-            Button { model.selectFolder(node.url) } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: node.isAvailable ? "folder" : "folder.badge.questionmark")
-                        .foregroundStyle(node.isAvailable ? .secondary : .tertiary)
-                    Text(node.name).lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 0)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 3) {
+                Button {
+                    node.isExpanded.toggle()
+                    if node.isExpanded { node.loadChildren() }
+                } label: {
+                    Image(systemName: node.isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .frame(width: 16, height: 22)
+                        .contentShape(Rectangle())
                 }
-                .padding(.vertical, 4)
-                .padding(.horizontal, 5)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(model.folder == node.url ? Color.accentColor.opacity(0.18) : .clear,
-                            in: RoundedRectangle(cornerRadius: 5))
-            }
-            .buttonStyle(.plain)
-            .disabled(!node.isAvailable)
-            .contextMenu {
-                if isRoot {
-                    Button("Remove Pinned Folder") { model.unpin(node.url) }
+                .buttonStyle(.plain)
+                .disabled(!node.isAvailable)
+                .accessibilityLabel(node.isExpanded ? "Collapse \(node.name)" : "Expand \(node.name)")
+                Button { model.selectFolder(node.url) } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: node.isAvailable ? "folder" : "folder.badge.questionmark")
+                            .foregroundStyle(node.isAvailable ? .secondary : .tertiary)
+                        Text(node.name).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, 4)
+                    .padding(.horizontal, 5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(model.folder == node.url ? Color.accentColor.opacity(0.18) : .clear,
+                                in: RoundedRectangle(cornerRadius: 5))
                 }
-                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([node.url]) }
-                    .disabled(!node.isAvailable)
+                .buttonStyle(.plain)
+                .disabled(!node.isAvailable)
+                .contextMenu {
+                    if isRoot {
+                        Button("Remove Pinned Folder") { model.unpin(node.url) }
+                    }
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([node.url]) }
+                        .disabled(!node.isAvailable)
+                }
             }
-        }
-        .onChange(of: node.isExpanded) { _, expanded in
-            if expanded { node.loadChildren() }
+            .padding(.leading, CGFloat(depth) * 17)
+            if node.isExpanded {
+                ForEach(node.children) { child in
+                    FolderTreeRow(node: child, model: model, isRoot: false, depth: depth + 1)
+                }
+            }
         }
     }
 }

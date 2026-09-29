@@ -95,6 +95,9 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         if modifiers.contains(.control) || modifiers.contains(.option) { return false }
         switch event.keyCode {
+        case 49: // space
+            toggleBrowsingView()
+            return true
         case 123: // left
             if model.isSingleView || model.isFullScreen { model.advance(-1) }
             else { model.moveGridSelection(-1) }
@@ -115,7 +118,7 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate {
         default: break
         }
         switch event.charactersIgnoringModifiers?.lowercased() {
-        case "g": model.toggleView()
+        case "g": toggleBrowsingView()
         case "b": model.showFolderSidebar.toggle()
         case "i": model.showDetailsSidebar.toggle()
         case "z": if model.isSingleView || model.isFullScreen { model.toggleZoom() }
@@ -134,7 +137,15 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc private func showShortcuts() { model.showShortcuts = true }
     @objc private func openFolder() { model.openFolder() }
-    @objc private func toggleView() { model.toggleView() }
+    @objc private func toggleView() { toggleBrowsingView() }
+    private func toggleBrowsingView() {
+        if model.isFullScreen {
+            window.toggleFullScreen(nil)
+            model.showGrid()
+        } else {
+            model.toggleView()
+        }
+    }
     @objc private func toggleFolders() { model.showFolderSidebar.toggle() }
     @objc private func toggleDetails() { model.showDetailsSidebar.toggle() }
     @objc private func toggleZoom() { model.toggleZoom() }

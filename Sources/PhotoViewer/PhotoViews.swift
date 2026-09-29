@@ -4,15 +4,24 @@ import SwiftUI
 struct PhotoViewerView: View {
     @ObservedObject var model: BrowserModel
     @State private var image: NSImage?
+    @State private var loadedKey: String?
     @State private var showFullScreenInfo = false
     @State private var overlayRevision = 0
 
     var body: some View {
         GeometryReader { geometry in
+            let maxPixel = displayPixelSize(in: geometry.size)
+            let photo = model.selectedPhoto
+            let imageKey = "\(photo?.url.path ?? "")|\(maxPixel)|\(model.imageRevision)"
+            let visibleImage = photo.flatMap { ImagePipeline.shared.cachedImage(at: $0.url, maxPixel: maxPixel) }
+                ?? (loadedKey == imageKey ? image : nil)
+            let previewImage = photo.flatMap {
+                ImagePipeline.shared.cachedImage(at: $0.url, maxPixel: Int(model.thumbnailSize * 2))
+            }
             ZStack {
                 Color.black
-                if let image {
-                    if model.zoomToActualSize {
+                if let image = visibleImage ?? previewImage {
+                    if model.zoomToActualSize && visibleImage != nil {
                         ScrollView([.horizontal, .vertical]) {
                             let scale = NSScreen.main?.backingScaleFactor ?? 2
                             Image(nsImage: image)
@@ -66,14 +75,41 @@ struct PhotoViewerView: View {
             .onChange(of: model.selectedURL) { _, _ in
                 if model.isFullScreen { revealFullScreenInfo() }
             }
-            .task(id: "\(model.selectedURL?.path ?? "")|\(model.zoomToActualSize)|\(Int(geometry.size.width))|\(Int(geometry.size.height))|\(model.isSingleView)|\(model.isFullScreen)|\(model.imageRevision)") {
-                image = nil
-                guard model.isSingleView || model.isFullScreen,
-                      let photo = model.selectedPhoto else { return }
-                let pixelSize = model.zoomToActualSize ? 0 : max(Int(max(geometry.size.width, geometry.size.height) * 2), 1000)
-                let loaded = await ImagePipeline.shared.image(at: photo.url, maxPixel: pixelSize)
-                if !Task.isCancelled { image = loaded }
+            .task(id: "\(imageKey)|\(model.isSingleView)|\(model.isFullScreen)") {
+                guard model.isSingleView || model.isFullScreen, let photo else { return }
+                let nearby = nearbyPhotoURLs()
+                async let current = ImagePipeline.shared.image(at: photo.url, maxPixel: maxPixel)
+                let previewPixelSize = model.zoomToActualSize ? fitPixelSize(in: geometry.size) : maxPixel
+                ImagePipeline.shared.prefetch(nearby, maxPixel: previewPixelSize)
+                let loaded = await current
+                if !Task.isCancelled {
+                    loadedKey = imageKey
+                    image = loaded
+                }
             }
+        }
+    }
+
+    private func displayPixelSize(in size: CGSize) -> Int {
+        guard !model.zoomToActualSize else { return 0 }
+        return fitPixelSize(in: size)
+    }
+
+    private func fitPixelSize(in size: CGSize) -> Int {
+        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        let pixels = max(size.width, size.height) * scale
+        return max(1024, Int(ceil(pixels / 512) * 512))
+    }
+
+    private func nearbyPhotoURLs() -> [URL] {
+        let photos = model.photos
+        guard photos.count > 1 else { return [] }
+        let index = model.selectedIndex
+        var seen: Set<URL> = []
+        return [1, 2, 3, -1].compactMap { offset in
+            let neighbor = photos[(index + offset + photos.count) % photos.count].url
+            guard neighbor != photos[index].url, seen.insert(neighbor).inserted else { return nil }
+            return neighbor
         }
     }
 

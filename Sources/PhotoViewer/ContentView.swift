@@ -223,18 +223,20 @@ private struct FolderTreeRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 3) {
-                Button {
-                    node.isExpanded.toggle()
-                    if node.isExpanded { node.loadChildren() }
-                } label: {
-                    Image(systemName: node.isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .frame(width: 16, height: 22)
-                        .contentShape(Rectangle())
+                if node.isAvailable && !node.children.isEmpty {
+                    Button {
+                        node.isExpanded.toggle()
+                    } label: {
+                        Image(systemName: node.isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .frame(width: 16, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(node.isExpanded ? "Collapse \(node.name)" : "Expand \(node.name)")
+                } else {
+                    Color.clear.frame(width: 16, height: 22)
                 }
-                .buttonStyle(.plain)
-                .disabled(!node.isAvailable)
-                .accessibilityLabel(node.isExpanded ? "Collapse \(node.name)" : "Expand \(node.name)")
                 Button { model.selectFolder(node.url) } label: {
                     HStack(spacing: 6) {
                         Image(systemName: node.isAvailable ? "folder" : "folder.badge.questionmark")
@@ -264,6 +266,10 @@ private struct FolderTreeRow: View {
                     FolderTreeRow(node: child, model: model, isRoot: false, depth: depth + 1)
                 }
             }
+        }
+        .onAppear { node.loadChildren() }
+        .onChange(of: node.isAvailable) { _, available in
+            if available { node.loadChildren() }
         }
     }
 }

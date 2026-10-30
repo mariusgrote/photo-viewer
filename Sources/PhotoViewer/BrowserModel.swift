@@ -79,7 +79,10 @@ final class BrowserModel: ObservableObject {
     }
 
     private let defaults: UserDefaults
+    let imagePipeline: ImagePipeline
+    let captureDates: CaptureDateCache
     private let watcher = FolderWatcher()
+    private var fileChangeObserver: AnyCancellable?
     private var scanRevision = 0
     private var folderSelectionRevision = 0
     private var folderToExpandIfEmpty: URL?
@@ -90,12 +93,20 @@ final class BrowserModel: ObservableObject {
     var selectedIndex: Int { photos.firstIndex { $0.url == selectedURL } ?? 0 }
     var selectedDisplayDate: Date? { selectedCaptureDate ?? selectedPhoto?.modifiedAt }
 
-    init(defaults: UserDefaults = .standard, restoreOnLaunch: Bool = true) {
+    init(defaults: UserDefaults = .standard, restoreOnLaunch: Bool = true,
+         imagePipeline: ImagePipeline? = nil, captureDates: CaptureDateCache = .shared) {
         self.defaults = defaults
+        self.imagePipeline = imagePipeline ?? .shared
+        self.captureDates = captureDates
         restoreLastPosition = defaults.bool(forKey: "restoreLastPosition")
         sortOrder = PhotoSort(rawValue: defaults.string(forKey: "sortOrder") ?? "") ?? .filename
         roots = (defaults.stringArray(forKey: "favoriteFolders") ?? []).map { FolderNode(URL(fileURLWithPath: $0)) }
         folderTree.observe(roots)
+        fileChangeObserver = NotificationCenter.default.publisher(for: .imageFileDidChange, object: self.imagePipeline)
+            .sink { [weak self] notification in
+                guard let change = notification.userInfo?["change"] as? ImageFileChange else { return }
+                MainActor.assumeIsolated { self?.fileDidChange(change) }
+            }
         if restoreOnLaunch && restoreLastPosition, let path = defaults.string(forKey: "lastFolder") {
             let url = URL(fileURLWithPath: path)
             selectFolder(url, restoring: true)
@@ -177,8 +188,6 @@ final class BrowserModel: ObservableObject {
         errorMessage = nil
         zoomToActualSize = false
         zoomScale = 1
-        ImagePipeline.shared.clear()
-        imageRevision += 1
         photos = []
         selectedURL = nil
         selectedCaptureDate = nil
@@ -189,8 +198,16 @@ final class BrowserModel: ObservableObject {
         refresh(restoring: restoring)
     }
 
-    private func scheduleRefresh() {
-        if let folder { roots.forEach { $0.refreshChildren(of: folder) } }
+    /// Another browser or a rotation changed a file. Rescan if this browser shows an older version.
+    private func fileDidChange(_ change: ImageFileChange) {
+        guard let folder, change.url.deletingLastPathComponent().standardizedFileURL == folder,
+              photos.first(where: { $0.url.standardizedFileURL == change.url.standardizedFileURL })?.signature
+                != change.signature else { return }
+        scheduleRefresh(refreshingSubfolders: false)
+    }
+
+    private func scheduleRefresh(refreshingSubfolders: Bool = true) {
+        if refreshingSubfolders, let folder { roots.forEach { $0.refreshChildren(of: folder) } }
         // File systems can emit several events for one Finder operation.
         let revision = scanRevision + 1
         scanRevision = revision
@@ -206,39 +223,38 @@ final class BrowserModel: ObservableObject {
         let revision = scanRevision
         let sort = sortOrder
         let previous = selectedURL
+        let captureDates = captureDates
         isLoading = true
-        Task.detached(priority: .userInitiated) {
-            let result = Result { try PhotoCatalog.scan(folder, sort: sort) }
-            await MainActor.run {
-                guard self.scanRevision == revision, self.folder == folder else { return }
-                self.isLoading = false
-                switch result {
-                case .success(let photos):
-                    if self.folderToExpandIfEmpty == folder {
-                        self.folderToExpandIfEmpty = nil
-                        if photos.isEmpty { self.roots.forEach { $0.expandFolder(folder) } }
-                    }
-                    if self.photos != photos {
-                        ImagePipeline.shared.clear()
-                        self.imageRevision += 1
-                    }
-                    self.photos = photos
-                    if restoring, let path = self.defaults.string(forKey: "lastPhoto") {
-                        self.selectedURL = photos.first { $0.url.path == path }?.url ?? photos.first?.url
-                        self.isSingleView = self.defaults.bool(forKey: "lastSingleView") && !photos.isEmpty
-                    } else {
-                        self.selectedURL = photos.first { $0.url == previous }?.url ?? photos.first?.url
-                    }
-                    if photos.isEmpty { self.isSingleView = false }
-                    if self.selectedURL != previous { self.resetZoom() }
-                    self.loadSelectedCaptureDate()
-                    self.savePosition()
-                case .failure(let error):
+        Task {
+            let result = await PhotoFileIO.run {
+                Result { try PhotoCatalog.scan(folder, sort: sort, captureDates: captureDates) }
+            }
+            guard self.scanRevision == revision, self.folder == folder else { return }
+            self.isLoading = false
+            switch result {
+            case .success(let photos):
+                if self.folderToExpandIfEmpty == folder {
                     self.folderToExpandIfEmpty = nil
-                    self.errorMessage = error.localizedDescription
-                    self.photos = []
-                    self.selectedURL = nil
+                    if photos.isEmpty { self.roots.forEach { $0.expandFolder(folder) } }
                 }
+                let earlier = self.photos
+                self.photos = photos
+                self.invalidateChangedImages(from: earlier, to: photos)
+                if restoring, let path = self.defaults.string(forKey: "lastPhoto") {
+                    self.selectedURL = photos.first { $0.url.path == path }?.url ?? photos.first?.url
+                    self.isSingleView = self.defaults.bool(forKey: "lastSingleView") && !photos.isEmpty
+                } else {
+                    self.selectedURL = photos.first { $0.url == previous }?.url ?? photos.first?.url
+                }
+                if photos.isEmpty { self.isSingleView = false }
+                if self.selectedURL != previous { self.resetZoom() }
+                self.loadSelectedCaptureDate()
+                self.savePosition()
+            case .failure(let error):
+                self.folderToExpandIfEmpty = nil
+                self.errorMessage = error.localizedDescription
+                self.photos = []
+                self.selectedURL = nil
             }
         }
     }
@@ -326,14 +342,21 @@ final class BrowserModel: ObservableObject {
         roots.forEach { $0.refreshAvailability() }
     }
 
+    /// Drops cached images only for files that changed or disappeared in this folder.
+    private func invalidateChangedImages(from earlier: [Photo], to current: [Photo]) {
+        let signatures = Dictionary(current.map { ($0.url, $0.signature) }, uniquingKeysWith: { first, _ in first })
+        for photo in earlier where signatures[photo.url] != photo.signature {
+            imagePipeline.invalidate(photo.url, keeping: signatures[photo.url])
+        }
+    }
+
     private func loadSelectedCaptureDate() {
         selectedCaptureDate = selectedPhoto?.capturedAt
-        guard let selectedURL, selectedCaptureDate == nil else { return }
-        Task.detached(priority: .utility) {
-            let date = PhotoCatalog.captureDate(at: selectedURL)
-            await MainActor.run {
-                if self.selectedURL == selectedURL { self.selectedCaptureDate = date }
-            }
+        guard let photo = selectedPhoto, selectedCaptureDate == nil else { return }
+        let captureDates = captureDates
+        Task {
+            let date = await PhotoFileIO.run { captureDates.date(at: photo.url, signature: photo.signature) }
+            if self.selectedURL == photo.url { self.selectedCaptureDate = date }
         }
     }
 

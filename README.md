@@ -52,4 +52,4 @@ See [product decisions](docs/decisions.md), [domain language](CONTEXT.md), and [
 
 ## Verification status
 
-The automated tests cover folder-only scanning, folder filtering, bounded subfolder checks with timeouts and retries, Refresh Folders, natural filename order, capture-date fallback, navigation wrap, and independent browser state with shared pinned folders. The release app builds in this environment. Native tab switching, window controls, Finder opening, and the folder sidebar's scrolling, resizing, and cloud-folder behavior still need a desktop interaction check.
+The automated tests cover folder-only scanning, folder filtering, bounded subfolder checks with timeouts and retries, Refresh Folders, natural filename order, capture-date fallback and caching, image cache invalidation limited to changed files, navigation wrap, and independent browser state with shared pinned folders. The release app builds in this environment. Native tab switching, window controls, Finder opening, and the folder sidebar's scrolling, resizing, and cloud-folder behavior still need a desktop interaction check.

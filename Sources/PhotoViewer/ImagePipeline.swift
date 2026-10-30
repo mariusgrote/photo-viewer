@@ -22,92 +22,126 @@ private actor DecodeLimiter {
     }
 }
 
+/// Posted when a file's cached images were invalidated. `userInfo` holds an `ImageFileChange`.
+extension Notification.Name {
+    static let imageFileDidChange = Notification.Name("PhotoViewer.imageFileDidChange")
+}
+
+struct ImageFileChange {
+    let url: URL
+    /// The file's version after the change, or nil when it disappeared.
+    let signature: FileSignature?
+}
+
+/// Decodes and caches images shared by every browser tab. Entries are keyed by file signature,
+/// so a changed file misses the cache while unrelated photos and other tabs keep theirs.
 @MainActor
 final class ImagePipeline {
+    private struct PendingDecode {
+        let id: Int
+        let path: String
+        let task: Task<CGImage?, Never>
+    }
+
     static let shared = ImagePipeline()
     private static let decodeLimiter = DecodeLimiter(limit: 4)
     private let cache = NSCache<NSString, NSImage>()
-    private var inFlight: [String: Task<CGImage?, Never>] = [:]
+    private let decoder: @Sendable (URL, Int) -> CGImage?
+    private var inFlight: [String: PendingDecode] = [:]
     private var cachedKeys: [String: Set<String>] = [:]
-    private var urlRevisions: [String: Int] = [:]
-    private var generation = 0
+    private var nextDecodeID = 0
     private var prefetchRevision = 0
 
-    private init() {
-        cache.totalCostLimit = 384 * 1024 * 1024
+    init(costLimit: Int = 384 * 1024 * 1024,
+         decoder: @escaping @Sendable (URL, Int) -> CGImage? = { ImagePipeline.decode($0, maxPixel: $1) }) {
+        cache.totalCostLimit = costLimit
+        self.decoder = decoder
     }
 
-    func clear() {
-        generation += 1
-        prefetchRevision += 1
-        inFlight.values.forEach { $0.cancel() }
-        cache.removeAllObjects()
-        inFlight.removeAll()
-        cachedKeys.removeAll()
-        urlRevisions.removeAll()
+    /// Drops cached images of `url` other than the `keeping` version, and tells browsers showing
+    /// the file to rescan. Pending decodes still finish for the requests waiting on them.
+    func invalidate(_ url: URL, keeping signature: FileSignature?) {
+        let current = signature.map { "\(url.path)|\(Self.versionKey($0))|" }
+        let stale = (cachedKeys[url.path] ?? []).filter { !(current.map($0.hasPrefix) ?? false) }
+        for key in stale { cache.removeObject(forKey: key as NSString) }
+        cachedKeys[url.path]?.subtract(stale)
+        if cachedKeys[url.path]?.isEmpty == true { cachedKeys[url.path] = nil }
+        // A later request for a dropped version decodes again rather than joining an older read.
+        inFlight = inFlight.filter { $0.value.path != url.path || (current.map($0.key.hasPrefix) ?? false) }
+        NotificationCenter.default.post(name: .imageFileDidChange, object: self,
+                                        userInfo: ["change": ImageFileChange(url: url, signature: signature)])
     }
 
-    /// Drops every cached size of one file, e.g. after its contents changed on disk.
-    func invalidate(_ url: URL) {
-        urlRevisions[url.path, default: 0] += 1
-        for key in cachedKeys.removeValue(forKey: url.path) ?? [] {
-            cache.removeObject(forKey: key as NSString)
-            inFlight.removeValue(forKey: key)?.cancel()
-        }
-        inFlight.keys.filter { $0.hasPrefix("\(url.path)|") }.forEach { inFlight.removeValue(forKey: $0)?.cancel() }
+    func cachedImage(for photo: Photo, maxPixel: Int) -> NSImage? {
+        cachedImage(at: photo.url, signature: photo.signature, maxPixel: maxPixel)
     }
 
-    func cachedImage(at url: URL, maxPixel: Int) -> NSImage? {
-        cache.object(forKey: cacheKey(url, maxPixel) as NSString)
+    func cachedImage(at url: URL, signature: FileSignature?, maxPixel: Int) -> NSImage? {
+        cache.object(forKey: cacheKey(url, signature, maxPixel) as NSString)
     }
 
-    func prefetch(_ urls: [URL], maxPixel: Int) {
+    func prefetch(_ photos: [Photo], maxPixel: Int) {
         prefetchRevision += 1
         let revision = prefetchRevision
-        for url in urls {
-            guard cachedImage(at: url, maxPixel: maxPixel) == nil,
-                  inFlight[cacheKey(url, maxPixel)] == nil else { continue }
+        for photo in photos {
+            let key = cacheKey(photo.url, photo.signature, maxPixel)
+            guard cache.object(forKey: key as NSString) == nil, inFlight[key] == nil else { continue }
             Task(priority: .utility) {
                 try? await Task.sleep(for: .milliseconds(50))
                 guard revision == prefetchRevision else { return }
-                _ = await image(at: url, maxPixel: maxPixel, priority: .utility)
+                _ = await image(for: photo, maxPixel: maxPixel, priority: .utility)
             }
         }
     }
 
-    func image(at url: URL, maxPixel: Int, priority: TaskPriority = .userInitiated) async -> NSImage? {
-        let key = cacheKey(url, maxPixel)
+    func image(for photo: Photo, maxPixel: Int, priority: TaskPriority = .userInitiated) async -> NSImage? {
+        await image(at: photo.url, signature: photo.signature, maxPixel: maxPixel, priority: priority)
+    }
+
+    func image(at url: URL, signature: FileSignature?, maxPixel: Int,
+               priority: TaskPriority = .userInitiated) async -> NSImage? {
+        let key = cacheKey(url, signature, maxPixel)
         if let cached = cache.object(forKey: key as NSString) { return cached }
-        let currentGeneration = generation
-        let urlRevision = urlRevisions[url.path]
-        let decode: Task<CGImage?, Never>
-        if let pending = inFlight[key] {
-            decode = pending
+        let pending: PendingDecode
+        if let existing = inFlight[key] {
+            pending = existing
         } else {
-            decode = Task.detached(priority: priority) {
+            nextDecodeID += 1
+            let decoder = decoder
+            pending = PendingDecode(id: nextDecodeID, path: url.path, task: Task.detached(priority: priority) {
                 await Self.decodeLimiter.acquire()
-                let image = Task.isCancelled ? nil : Self.decode(url, maxPixel: maxPixel)
+                let image = decoder(url, maxPixel)
                 await Self.decodeLimiter.release()
                 return image
-            }
-            inFlight[key] = decode
+            })
+            inFlight[key] = pending
         }
-        let decoded = await decode.value
-        guard currentGeneration == generation, urlRevision == urlRevisions[url.path] else { return nil }
+        let decoded = await pending.task.value
         if let cached = cache.object(forKey: key as NSString) { return cached }
-        inFlight[key] = nil
-        guard let decoded else { return nil }
+        guard let decoded else {
+            if inFlight[key]?.id == pending.id { inFlight[key] = nil }
+            return nil
+        }
         let image = NSImage(cgImage: decoded, size: NSSize(width: decoded.width, height: decoded.height))
-        cache.setObject(image, forKey: key as NSString, cost: decoded.width * decoded.height * 4)
-        cachedKeys[url.path, default: []].insert(key)
+        // Only the current decode for this key fills the cache; one superseded by invalidation
+        // still answers its own waiters.
+        if inFlight[key]?.id == pending.id {
+            inFlight[key] = nil
+            cache.setObject(image, forKey: key as NSString, cost: decoded.width * decoded.height * 4)
+            cachedKeys[url.path, default: []].insert(key)
+        }
         return image
     }
 
-    private func cacheKey(_ url: URL, _ maxPixel: Int) -> String {
-        "\(url.path)|\(maxPixel)"
+    private func cacheKey(_ url: URL, _ signature: FileSignature?, _ maxPixel: Int) -> String {
+        "\(url.path)|\(signature.map(Self.versionKey) ?? "-")|\(maxPixel)"
     }
 
-    nonisolated private static func decode(_ url: URL, maxPixel: Int) -> CGImage? {
+    nonisolated private static func versionKey(_ signature: FileSignature) -> String {
+        "\(signature.modifiedAt?.timeIntervalSinceReferenceDate ?? 0):\(signature.size ?? -1)"
+    }
+
+    nonisolated static func decode(_ url: URL, maxPixel: Int) -> CGImage? {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(url as CFURL, options) else { return nil }
         let pixelLimit: Int

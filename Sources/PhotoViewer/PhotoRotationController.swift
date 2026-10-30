@@ -48,9 +48,11 @@ final class PhotoRotationController: ObservableObject {
         guard !isRotating else { return }
         rotatingURL = url
         let rotate = rotate
-        let result = await Task.detached(priority: .userInitiated) { Result { try rotate(url) } }.value
+        let (result, signature) = await Task.detached(priority: .userInitiated) {
+            (Result { try rotate(url) }, FileSignature.read(url))
+        }.value
         rotatingURL = nil
-        ImagePipeline.shared.invalidate(url)
+        model.imagePipeline.invalidate(url, keeping: signature)
         switch result {
         case .success:
             model.imageRevision += 1

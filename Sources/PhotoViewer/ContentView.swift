@@ -210,7 +210,8 @@ private struct PhotoGridView: View {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: PhotoGridLayout.spacing), count: count), spacing: 16) {
                         ForEach(model.photos) { photo in
                             ThumbnailCell(photo: photo, selected: model.selectedURL == photo.url,
-                                          pixelSize: pixelSize, imageRevision: model.imageRevision) {
+                                          pixelSize: pixelSize, imageRevision: model.imageRevision,
+                                          pipeline: model.imagePipeline) {
                                 model.selectPhoto(photo.url)
                             } onOpen: {
                                 model.selectPhoto(photo.url)
@@ -249,12 +250,13 @@ private struct ThumbnailCell: View {
     let selected: Bool
     let pixelSize: Int
     let imageRevision: Int
+    let pipeline: ImagePipeline
     let onSelect: () -> Void
     let onOpen: () -> Void
     @State private var image: NSImage?
 
     var body: some View {
-        let displayedImage = image ?? ImagePipeline.shared.cachedImage(at: photo.url, maxPixel: pixelSize)
+        let displayedImage = image ?? pipeline.cachedImage(for: photo, maxPixel: pixelSize)
         VStack(spacing: 7) {
             ZStack {
                 RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .quaternaryLabelColor).opacity(0.2))
@@ -277,9 +279,9 @@ private struct ThumbnailCell: View {
         .contentShape(Rectangle())
         .onTapGesture(count: 2, perform: onOpen)
         .onTapGesture(count: 1, perform: onSelect)
-        .task(id: "\(photo.url.path)|\(pixelSize)|\(imageRevision)") {
+        .task(id: "\(photo.url.path)|\(photo.signature)|\(pixelSize)|\(imageRevision)") {
             image = nil
-            let loaded = await ImagePipeline.shared.image(at: photo.url, maxPixel: pixelSize)
+            let loaded = await pipeline.image(for: photo, maxPixel: pixelSize)
             if !Task.isCancelled { image = loaded }
         }
         .accessibilityElement(children: .ignore)

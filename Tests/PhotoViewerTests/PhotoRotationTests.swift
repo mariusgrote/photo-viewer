@@ -251,12 +251,13 @@ final class PhotoRotationTests: XCTestCase {
     @MainActor
     func testControllerInvalidatesCachedImagesAfterSuccess() async throws {
         let url = try writeJPEG("cached.jpg", properties: [kCGImagePropertyOrientation: 1])
-        let pipeline = ImagePipeline.shared
-        pipeline.clear()
-        _ = await pipeline.image(at: url, maxPixel: 64)
-        XCTAssertEqual(pipeline.cachedImage(at: url, maxPixel: 64)?.size, NSSize(width: 40, height: 20))
+        let pipeline = ImagePipeline()
+        let before = FileSignature.read(url)
+        _ = await pipeline.image(at: url, signature: before, maxPixel: 64)
+        XCTAssertEqual(pipeline.cachedImage(at: url, signature: before, maxPixel: 64)?.size, NSSize(width: 40, height: 20))
 
-        let model = BrowserModel(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)), restoreOnLaunch: false)
+        let model = BrowserModel(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)), restoreOnLaunch: false,
+                                 imagePipeline: pipeline)
         let controller = PhotoRotationController()
         await controller.evaluate(url)
         XCTAssertEqual(controller.status(for: url), .supported)
@@ -265,8 +266,10 @@ final class PhotoRotationTests: XCTestCase {
 
         XCTAssertNil(controller.errorMessage)
         XCTAssertEqual(model.imageRevision, revision + 1)
-        XCTAssertNil(pipeline.cachedImage(at: url, maxPixel: 64))
-        let reloaded = await pipeline.image(at: url, maxPixel: 64)
+        XCTAssertNil(pipeline.cachedImage(at: url, signature: before, maxPixel: 64))
+        let after = FileSignature.read(url)
+        XCTAssertNotEqual(after, before)
+        let reloaded = await pipeline.image(at: url, signature: after, maxPixel: 64)
         XCTAssertEqual(reloaded?.size, NSSize(width: 20, height: 40))
         XCTAssertEqual(PhotoDetails.read(url).dimensions, "20 × 40")
     }

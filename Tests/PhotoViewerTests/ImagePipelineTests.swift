@@ -25,10 +25,10 @@ final class ImagePipelineTests: XCTestCase {
                                    [kCGImagePropertyOrientation: 3] as CFDictionary)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
 
-        let pipeline = ImagePipeline.shared
-        pipeline.clear()
-        let previewResult = await pipeline.image(at: url, maxPixel: 40)
-        let originalResult = await pipeline.image(at: url, maxPixel: 0)
+        let pipeline = ImagePipeline()
+        let signature = FileSignature.read(url)
+        let previewResult = await pipeline.image(at: url, signature: signature, maxPixel: 40)
+        let originalResult = await pipeline.image(at: url, signature: signature, maxPixel: 0)
         let preview = try XCTUnwrap(previewResult)
         let original = try XCTUnwrap(originalResult)
         let previewBitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(preview.cgImage(forProposedRect: nil,
@@ -60,14 +60,14 @@ final class ImagePipelineTests: XCTestCase {
         let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(context.makeImage()))
         try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: url)
 
-        let pipeline = ImagePipeline.shared
-        pipeline.clear()
-        pipeline.prefetch([url], maxPixel: 64)
+        let pipeline = ImagePipeline()
+        let photo = Photo(url: url, modifiedAt: nil, capturedAt: nil)
+        pipeline.prefetch([photo], maxPixel: 64)
         for _ in 0..<100 {
-            if pipeline.cachedImage(at: url, maxPixel: 64) != nil { break }
+            if pipeline.cachedImage(for: photo, maxPixel: 64) != nil { break }
             try await Task.sleep(for: .milliseconds(20))
         }
-        let cached = try XCTUnwrap(pipeline.cachedImage(at: url, maxPixel: 64))
+        let cached = try XCTUnwrap(pipeline.cachedImage(for: photo, maxPixel: 64))
         XCTAssertEqual(cached.size.width, 32)
         XCTAssertEqual(cached.size.height, 16)
     }

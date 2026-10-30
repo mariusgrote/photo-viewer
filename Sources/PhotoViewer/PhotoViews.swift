@@ -14,11 +14,11 @@ struct PhotoViewerView: View {
         GeometryReader { geometry in
             let maxPixel = displayPixelSize(in: geometry.size)
             let photo = model.selectedPhoto
-            let imageKey = "\(photo?.url.path ?? "")|\(maxPixel)|\(model.imageRevision)"
-            let visibleImage = photo.flatMap { ImagePipeline.shared.cachedImage(at: $0.url, maxPixel: maxPixel) }
+            let imageKey = "\(photo?.url.path ?? "")|\(photo.map { "\($0.signature)" } ?? "")|\(maxPixel)|\(model.imageRevision)"
+            let visibleImage = photo.flatMap { model.imagePipeline.cachedImage(for: $0, maxPixel: maxPixel) }
                 ?? (loadedKey == imageKey ? image : nil)
             let previewImage = photo.flatMap {
-                ImagePipeline.shared.cachedImage(at: $0.url, maxPixel: model.gridThumbnailPixelSize)
+                model.imagePipeline.cachedImage(for: $0, maxPixel: model.gridThumbnailPixelSize)
             }
             let fallbackImage = loadedURL == photo?.url ? image : nil
             ZStack {
@@ -94,10 +94,10 @@ struct PhotoViewerView: View {
             }
             .task(id: "\(imageKey)|\(model.isSingleView)|\(model.isFullScreen)") {
                 guard model.isSingleView || model.isFullScreen, let photo else { return }
-                let nearby = nearbyPhotoURLs()
-                async let current = ImagePipeline.shared.image(at: photo.url, maxPixel: maxPixel)
+                let nearby = nearbyPhotos()
+                async let current = model.imagePipeline.image(for: photo, maxPixel: maxPixel)
                 let previewPixelSize = maxPixel == 0 ? fitPixelSize(in: geometry.size) : maxPixel
-                ImagePipeline.shared.prefetch(nearby, maxPixel: previewPixelSize)
+                model.imagePipeline.prefetch(nearby, maxPixel: previewPixelSize)
                 let loaded = await current
                 if !Task.isCancelled {
                     loadedKey = imageKey
@@ -171,14 +171,14 @@ struct PhotoViewerView: View {
         return max(1024, Int(ceil(pixels / 512) * 512))
     }
 
-    private func nearbyPhotoURLs() -> [URL] {
+    private func nearbyPhotos() -> [Photo] {
         let photos = model.photos
         guard photos.count > 1 else { return [] }
         let index = model.selectedIndex
         var seen: Set<URL> = []
         return [1, 2, 3, -1].compactMap { offset in
-            let neighbor = photos[(index + offset + photos.count) % photos.count].url
-            guard neighbor != photos[index].url, seen.insert(neighbor).inserted else { return nil }
+            let neighbor = photos[(index + offset + photos.count) % photos.count]
+            guard neighbor.url != photos[index].url, seen.insert(neighbor.url).inserted else { return nil }
             return neighbor
         }
     }
@@ -214,9 +214,10 @@ struct PhotoDetailsView: View {
             }
             .padding(14)
         }
-        .task(id: "\(photo.url.path)|\(photo.modifiedAt?.timeIntervalSinceReferenceDate ?? 0)") {
+        .task(id: "\(photo.url.path)|\(photo.signature)") {
             details = nil
-            details = await Task.detached(priority: .utility) { PhotoDetails.read(photo.url) }.value
+            let url = photo.url
+            details = await PhotoFileIO.run { PhotoDetails.read(url) }
         }
     }
 

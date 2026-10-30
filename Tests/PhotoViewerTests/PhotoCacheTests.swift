@@ -151,6 +151,12 @@ final class PhotoCacheTests: XCTestCase {
         XCTAssertEqual(decoder.count("b.png"), 1)
     }
 
+    func testFileSignatureIdentityPreservesSubsecondChanges() {
+        let first = FileSignature(modifiedAt: Date(timeIntervalSince1970: 1000.1), size: 10)
+        let second = FileSignature(modifiedAt: Date(timeIntervalSince1970: 1000.2), size: 10)
+        XCTAssertNotEqual(first.cacheIdentity, second.cacheIdentity)
+    }
+
     // MARK: Capture dates
 
     func testCaptureDatesAreReadOncePerFileVersion() throws {

@@ -279,7 +279,7 @@ private struct ThumbnailCell: View {
         .contentShape(Rectangle())
         .onTapGesture(count: 2, perform: onOpen)
         .onTapGesture(count: 1, perform: onSelect)
-        .task(id: "\(photo.url.path)|\(photo.signature)|\(pixelSize)|\(imageRevision)") {
+        .task(id: "\(photo.url.path)|\(photo.signature.cacheIdentity)|\(pixelSize)|\(imageRevision)") {
             image = nil
             let loaded = await pipeline.image(for: photo, maxPixel: pixelSize)
             if !Task.isCancelled { image = loaded }

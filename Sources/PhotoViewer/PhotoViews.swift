@@ -14,7 +14,7 @@ struct PhotoViewerView: View {
         GeometryReader { geometry in
             let maxPixel = displayPixelSize(in: geometry.size)
             let photo = model.selectedPhoto
-            let imageKey = "\(photo?.url.path ?? "")|\(photo.map { "\($0.signature)" } ?? "")|\(maxPixel)|\(model.imageRevision)"
+            let imageKey = "\(photo?.url.path ?? "")|\(photo.map { "\($0.signature.cacheIdentity)" } ?? "")|\(maxPixel)|\(model.imageRevision)"
             let visibleImage = photo.flatMap { model.imagePipeline.cachedImage(for: $0, maxPixel: maxPixel) }
                 ?? (loadedKey == imageKey ? image : nil)
             let previewImage = photo.flatMap {
@@ -214,7 +214,7 @@ struct PhotoDetailsView: View {
             }
             .padding(14)
         }
-        .task(id: "\(photo.url.path)|\(photo.signature)") {
+        .task(id: "\(photo.url.path)|\(photo.signature.cacheIdentity)") {
             details = nil
             let url = photo.url
             details = await PhotoFileIO.run { PhotoDetails.read(url) }

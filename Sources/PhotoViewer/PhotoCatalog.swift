@@ -6,6 +6,10 @@ struct FileSignature: Hashable, Sendable {
     let modifiedAt: Date?
     let size: Int?
 
+    var cacheIdentity: String {
+        "\(modifiedAt?.timeIntervalSinceReferenceDate ?? 0):\(size ?? -1)"
+    }
+
     nonisolated static func read(_ url: URL) -> FileSignature? {
         // A fresh URL avoids resource values cached on a URL from an earlier directory listing.
         let url = URL(fileURLWithPath: url.path)

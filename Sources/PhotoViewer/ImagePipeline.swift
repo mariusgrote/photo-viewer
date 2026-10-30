@@ -138,7 +138,7 @@ final class ImagePipeline {
     }
 
     nonisolated private static func versionKey(_ signature: FileSignature) -> String {
-        "\(signature.modifiedAt?.timeIntervalSinceReferenceDate ?? 0):\(signature.size ?? -1)"
+        signature.cacheIdentity
     }
 
     nonisolated static func decode(_ url: URL, maxPixel: Int) -> CGImage? {

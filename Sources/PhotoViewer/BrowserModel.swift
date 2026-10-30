@@ -61,6 +61,7 @@ final class BrowserModel: ObservableObject {
     @Published var zoomToActualSize = false
     @Published var zoomScale = 1.0
     @Published var thumbnailSize: Double = 170
+    @Published var gridThumbnailPixelSize = 384
     @Published var gridColumns = 4
     @Published var keyboardSelectionRevision = 0
     @Published var imageRevision = 0

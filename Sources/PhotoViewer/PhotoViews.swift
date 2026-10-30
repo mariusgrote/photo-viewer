@@ -18,7 +18,7 @@ struct PhotoViewerView: View {
             let visibleImage = photo.flatMap { ImagePipeline.shared.cachedImage(at: $0.url, maxPixel: maxPixel) }
                 ?? (loadedKey == imageKey ? image : nil)
             let previewImage = photo.flatMap {
-                ImagePipeline.shared.cachedImage(at: $0.url, maxPixel: Int(model.thumbnailSize * 2))
+                ImagePipeline.shared.cachedImage(at: $0.url, maxPixel: model.gridThumbnailPixelSize)
             }
             let fallbackImage = loadedURL == photo?.url ? image : nil
             ZStack {

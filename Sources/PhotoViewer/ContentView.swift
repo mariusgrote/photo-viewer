@@ -197,17 +197,20 @@ struct ContentView: View {
 
 private struct PhotoGridView: View {
     @ObservedObject var model: BrowserModel
+    @Environment(\.displayScale) private var displayScale
     @State private var selectedOnEntry: URL?
 
     var body: some View {
         GeometryReader { geometry in
-            let count = max(1, Int((geometry.size.width - 30) / (model.thumbnailSize + 16)))
+            let layout = PhotoGridLayout(width: geometry.size.width, targetSize: model.thumbnailSize)
+            let count = layout.columns
+            let pixelSize = layout.pixelSize(displayScale: displayScale)
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: count), spacing: 16) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: PhotoGridLayout.spacing), count: count), spacing: 16) {
                         ForEach(model.photos) { photo in
                             ThumbnailCell(photo: photo, selected: model.selectedURL == photo.url,
-                                          size: model.thumbnailSize, imageRevision: model.imageRevision) {
+                                          pixelSize: pixelSize, imageRevision: model.imageRevision) {
                                 model.selectPhoto(photo.url)
                             } onOpen: {
                                 model.selectPhoto(photo.url)
@@ -216,10 +219,14 @@ private struct PhotoGridView: View {
                             .id(photo.id)
                         }
                     }
-                    .padding(16)
+                    .padding(PhotoGridLayout.padding)
                 }
-                .onAppear { model.gridColumns = count }
+                .onAppear {
+                    model.gridColumns = count
+                    model.gridThumbnailPixelSize = pixelSize
+                }
                 .onChange(of: count) { _, value in model.gridColumns = value }
+                .onChange(of: pixelSize) { _, value in model.gridThumbnailPixelSize = value }
                 .onChange(of: model.keyboardSelectionRevision) { _, _ in
                     if !model.isSingleView, let url = model.selectedURL {
                         withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(url, anchor: .center) }
@@ -240,14 +247,14 @@ private struct PhotoGridView: View {
 private struct ThumbnailCell: View {
     let photo: Photo
     let selected: Bool
-    let size: Double
+    let pixelSize: Int
     let imageRevision: Int
     let onSelect: () -> Void
     let onOpen: () -> Void
     @State private var image: NSImage?
 
     var body: some View {
-        let displayedImage = image ?? ImagePipeline.shared.cachedImage(at: photo.url, maxPixel: Int(size * 2))
+        let displayedImage = image ?? ImagePipeline.shared.cachedImage(at: photo.url, maxPixel: pixelSize)
         VStack(spacing: 7) {
             ZStack {
                 RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .quaternaryLabelColor).opacity(0.2))
@@ -258,21 +265,21 @@ private struct ThumbnailCell: View {
                     Image(systemName: "photo").foregroundStyle(.tertiary)
                 }
             }
-            .frame(height: size)
+            .aspectRatio(1, contentMode: .fit)
             Text(photo.name)
                 .font(.caption)
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(5)
+        .padding(PhotoGridLayout.cellPadding)
         .background(selected ? Color.accentColor.opacity(0.2) : .clear,
                     in: RoundedRectangle(cornerRadius: 7))
         .contentShape(Rectangle())
         .onTapGesture(count: 2, perform: onOpen)
         .onTapGesture(count: 1, perform: onSelect)
-        .task(id: "\(photo.url.path)|\(Int(size))|\(imageRevision)") {
+        .task(id: "\(photo.url.path)|\(pixelSize)|\(imageRevision)") {
             image = nil
-            let loaded = await ImagePipeline.shared.image(at: photo.url, maxPixel: Int(size * 2))
+            let loaded = await ImagePipeline.shared.image(at: photo.url, maxPixel: pixelSize)
             if !Task.isCancelled { image = loaded }
         }
         .accessibilityElement(children: .ignore)

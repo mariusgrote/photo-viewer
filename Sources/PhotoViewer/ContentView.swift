@@ -4,21 +4,21 @@ import SwiftUI
 struct ContentView: View {
     @ObservedObject var model: BrowserModel
     @State private var showGridOptions = false
-    @State private var folderSidebarWidth: CGFloat = 245
-    @State private var folderQuery = ""
-    @State private var folderMatches: [FolderSearchResult] = []
-    @State private var isSearchingFolders = false
-    @FocusState private var folderSearchFocused: Bool
+    @State private var folderSidebarWidth = FolderSidebarLayout.defaultWidth
 
     var body: some View {
+        let showsFolders = model.showFolderSidebar && !model.isFullScreen
+        let sidebarWidth = folderSidebarWidth + FolderSidebarLayout.handleWidth
         HStack(spacing: 0) {
-            if model.showFolderSidebar && !model.isFullScreen {
-                folderSidebar
-                    .frame(width: folderSidebarWidth)
-                FolderSidebarResizeHandle(width: $folderSidebarWidth)
-                    .frame(width: 8)
-                    .accessibilityLabel("Resize folders sidebar")
-            }
+            // Collapse rather than remove the sidebar so it keeps its scroll position and filter.
+            FolderSidebarView(model: model, width: $folderSidebarWidth, isActive: showsFolders)
+                .frame(width: sidebarWidth)
+                .frame(width: showsFolders ? sidebarWidth : 0, alignment: .leading)
+                .clipped()
+                .opacity(showsFolders ? 1 : 0)
+                .allowsHitTesting(showsFolders)
+                .disabled(!showsFolders)
+                .accessibilityHidden(!showsFolders)
 
             VStack(spacing: 0) {
                 if !model.isFullScreen { toolbar }
@@ -29,7 +29,7 @@ struct ContentView: View {
             if model.showDetailsSidebar && !model.isFullScreen {
                 Divider()
                 detailsSidebar
-                    .frame(width: 260)
+                    .frame(width: FolderSidebarLayout.detailsWidth)
             }
         }
         .frame(minWidth: 700, minHeight: 470)
@@ -43,133 +43,6 @@ struct ContentView: View {
         } message: {
             Text(model.errorMessage ?? "")
         }
-        .onChange(of: model.folderSearchRequest) { _, _ in folderSearchFocused = true }
-        .task(id: FolderSearchInput(query: folderQuery, roots: model.roots.map(\.url))) {
-            let query = folderQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !query.isEmpty else {
-                folderMatches = []
-                isSearchingFolders = false
-                return
-            }
-            folderMatches = []
-            isSearchingFolders = true
-            try? await Task.sleep(for: .milliseconds(180))
-            guard !Task.isCancelled else { return }
-            let roots = model.roots.map(\.url)
-            let search = Task.detached(priority: .userInitiated) {
-                FolderSearch.find(query, under: roots)
-            }
-            let matches = await withTaskCancellationHandler {
-                await search.value
-            } onCancel: {
-                search.cancel()
-            }
-            guard !Task.isCancelled else { return }
-            folderMatches = matches
-            isSearchingFolders = false
-        }
-    }
-
-    private var folderSidebar: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("Folders").font(.headline)
-                Spacer()
-                Button(action: model.openFolder) {
-                    Image(systemName: "plus")
-                }
-                .help("Open and pin a folder (⌘O)")
-                .buttonStyle(.borderless)
-                .accessibilityLabel("Open folder")
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 13)
-            Divider()
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search folders", text: $folderQuery)
-                    .textFieldStyle(.plain)
-                    .focused($folderSearchFocused)
-                    .accessibilityLabel("Search folders")
-                    .onSubmit {
-                        if let first = folderMatches.first {
-                            model.selectFolder(first.url)
-                            folderSearchFocused = false
-                        }
-                    }
-                    .onExitCommand {
-                        folderQuery = ""
-                        folderSearchFocused = false
-                    }
-                if !folderQuery.isEmpty {
-                    Button {
-                        folderQuery = ""
-                        folderSearchFocused = true
-                    } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Clear folder search")
-                }
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
-            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
-            .padding(.horizontal, 9)
-            .padding(.vertical, 8)
-            Divider()
-            if folderQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(model.roots) { root in
-                            FolderTreeRow(node: root, model: model, isRoot: true, depth: 0)
-                        }
-                    }
-                    .padding(8)
-                }
-            } else if isSearchingFolders {
-                ProgressView("Searching folders…")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if folderMatches.isEmpty {
-                Text("No matching folders")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(folderMatches) { match in
-                            Button { model.selectFolder(match.url) } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Label(match.name, systemImage: "folder")
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                    Text(match.path)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(6)
-                                .contentShape(Rectangle())
-                                .background(model.folder == match.url ? Color.accentColor.opacity(0.18) : .clear,
-                                            in: RoundedRectangle(cornerRadius: 5))
-                            }
-                            .buttonStyle(.plain)
-                            .help(match.path)
-                        }
-                    }
-                    .padding(8)
-                }
-            }
-            if model.roots.isEmpty {
-                Text("Pin folders for quick access.")
-                    .foregroundStyle(.secondary)
-                    .font(.callout)
-                    .padding(14)
-            }
-        }
-        .background(Color(nsColor: .controlBackgroundColor))
     }
 
     private var toolbar: some View {
@@ -286,7 +159,7 @@ struct ContentView: View {
                 shortcut("Next / previous tab", "⌃Tab / ⌃⇧Tab")
                 shortcut("Select tab 1–9", "⌘1–⌘9")
                 shortcut("Open folder", "⌘O")
-                shortcut("Search folders", "⌘F")
+                shortcut("Filter folders", "⌘F")
                 shortcut("Switch grid / photo", "Space / G")
                 shortcut("Move through photos", "← →")
                 shortcut("Move through grid", "Arrow keys")
@@ -318,139 +191,6 @@ struct ContentView: View {
         GridRow {
             Text(action)
             Text(key).foregroundStyle(.secondary).monospaced()
-        }
-    }
-}
-
-private struct FolderSearchInput: Hashable {
-    let query: String
-    let roots: [URL]
-}
-
-private struct FolderSidebarResizeHandle: NSViewRepresentable {
-    @Binding var width: CGFloat
-
-    func makeNSView(context: Context) -> ResizeHandleView {
-        ResizeHandleView()
-    }
-
-    func updateNSView(_ view: ResizeHandleView, context: Context) {
-        let widthBinding = $width
-        view.currentWidth = width
-        view.onResize = { widthBinding.wrappedValue = min(max($0, 180), 420) }
-        view.onReset = { widthBinding.wrappedValue = 245 }
-    }
-}
-
-private final class ResizeHandleView: NSView {
-    var currentWidth: CGFloat = 245
-    var onResize: ((CGFloat) -> Void)?
-    var onReset: (() -> Void)?
-    private var dragStartX: CGFloat?
-    private var dragStartWidth: CGFloat = 245
-
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.separatorColor.setFill()
-        NSRect(x: (bounds.width - 1) / 2, y: 0, width: 1, height: bounds.height).fill()
-    }
-
-    override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .resizeLeftRight)
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        if event.clickCount == 2 {
-            onReset?()
-            dragStartX = nil
-            return
-        }
-        dragStartX = event.locationInWindow.x
-        dragStartWidth = currentWidth
-        NSCursor.resizeLeftRight.set()
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let dragStartX else { return }
-        onResize?(dragStartWidth + event.locationInWindow.x - dragStartX)
-        NSCursor.resizeLeftRight.set()
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        dragStartX = nil
-    }
-}
-
-private struct FolderTreeRow: View {
-    @ObservedObject var node: FolderNode
-    @ObservedObject var model: BrowserModel
-    let isRoot: Bool
-    let depth: Int
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 3) {
-                if node.isAvailable && (!node.hasLoadedChildren || !node.children.isEmpty) {
-                    Button {
-                        node.toggleExpansion()
-                    } label: {
-                        Image(systemName: node.isExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .frame(width: 16, height: 22)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(node.isExpanded ? "Collapse \(node.name)" : "Expand \(node.name)")
-                } else {
-                    Color.clear.frame(width: 16, height: 22)
-                }
-                Button { model.selectFolder(node.url) } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: node.isAvailable ? "folder" : "folder.badge.questionmark")
-                            .foregroundStyle(node.isAvailable ? .secondary : .tertiary)
-                        Text(node.name).lineLimit(1).truncationMode(.middle)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.vertical, 4)
-                    .padding(.horizontal, 5)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .background(model.folder == node.url ? Color.accentColor.opacity(0.18) : .clear,
-                                in: RoundedRectangle(cornerRadius: 5))
-                }
-                .buttonStyle(.plain)
-                .disabled(!node.isAvailable)
-                .contextMenu {
-                    if isRoot {
-                        Button("Remove Pinned Folder") { model.unpin(node.url) }
-                    }
-                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([node.url]) }
-                        .disabled(!node.isAvailable)
-                }
-            }
-            .padding(.leading, CGFloat(depth) * 17)
-            if node.isExpanded {
-                if node.isLoadingChildren {
-                    HStack(spacing: 3) {
-                        Color.clear.frame(width: 16, height: 22)
-                        HStack(spacing: 6) {
-                            ProgressView()
-                                .controlSize(.small)
-                                .frame(width: 16, height: 16)
-                            Text("Loading folders…")
-                                .lineLimit(1)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.vertical, 4)
-                        .padding(.horizontal, 5)
-                    }
-                    .padding(.leading, CGFloat(depth + 1) * 17)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Loading folders")
-                }
-                ForEach(node.children) { child in
-                    FolderTreeRow(node: child, model: model, isRoot: false, depth: depth + 1)
-                }
-            }
         }
     }
 }

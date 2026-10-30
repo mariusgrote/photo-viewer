@@ -3,6 +3,7 @@ import SwiftUI
 
 struct PhotoViewerView: View {
     @ObservedObject var model: BrowserModel
+    @StateObject private var rotation = PhotoRotationController()
     @State private var image: NSImage?
     @State private var loadedKey: String?
     @State private var loadedURL: URL?
@@ -80,6 +81,17 @@ struct PhotoViewerView: View {
             .onChange(of: model.selectedURL) { _, _ in
                 if model.isFullScreen { revealFullScreenInfo() }
             }
+            .task(id: "\(photo?.url.path ?? "")|\(model.imageRevision)|\(model.isSingleView || model.isFullScreen)") {
+                await rotation.evaluate(model.isSingleView || model.isFullScreen ? photo?.url : nil)
+            }
+            .alert("Photo not rotated", isPresented: Binding(
+                get: { rotation.errorMessage != nil },
+                set: { if !$0 { rotation.errorMessage = nil } }
+            )) {
+                Button("OK") { rotation.errorMessage = nil }
+            } message: {
+                Text(rotation.errorMessage ?? "")
+            }
             .task(id: "\(imageKey)|\(model.isSingleView)|\(model.isFullScreen)") {
                 guard model.isSingleView || model.isFullScreen, let photo else { return }
                 let nearby = nearbyPhotoURLs()
@@ -121,8 +133,36 @@ struct PhotoViewerView: View {
                 .help("Fit photo to window (⌘0)")
             Button { model.toggleZoom() } label: { Text("1:1") }
                 .help("Toggle actual size (Z)")
+            Divider().frame(height: 14)
+            rotateButton
         }
         .buttonStyle(.borderless)
+    }
+
+    @ViewBuilder private var rotateButton: some View {
+        let url = model.selectedURL
+        if rotation.isRotating {
+            ProgressView().controlSize(.mini).tint(.white)
+                .frame(width: 16)
+                .help("Rotating “\(rotation.rotatingURL?.lastPathComponent ?? "")”…")
+                .accessibilityLabel("Rotating photo")
+        } else {
+            Button {
+                guard let url else { return }
+                Task { await rotation.rotateClockwise(url, in: model) }
+            } label: { Image(systemName: "rotate.right") }
+                .disabled(!rotation.canRotate(url))
+                .help(rotateHelp(for: url))
+                .accessibilityLabel("Rotate clockwise")
+        }
+    }
+
+    private func rotateHelp(for url: URL?) -> String {
+        switch rotation.status(for: url) {
+        case .supported: "Rotate 90° clockwise and save to the original file"
+        case .unsupported(let reason): reason
+        case nil: "Checking whether this photo can be rotated…"
+        }
     }
 
     private func fitPixelSize(in size: CGSize) -> Int {
@@ -174,7 +214,7 @@ struct PhotoDetailsView: View {
             }
             .padding(14)
         }
-        .task(id: photo.url) {
+        .task(id: "\(photo.url.path)|\(photo.modifiedAt?.timeIntervalSinceReferenceDate ?? 0)") {
             details = nil
             details = await Task.detached(priority: .utility) { PhotoDetails.read(photo.url) }.value
         }

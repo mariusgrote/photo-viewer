@@ -28,6 +28,8 @@ final class ImagePipeline {
     private static let decodeLimiter = DecodeLimiter(limit: 4)
     private let cache = NSCache<NSString, NSImage>()
     private var inFlight: [String: Task<CGImage?, Never>] = [:]
+    private var cachedKeys: [String: Set<String>] = [:]
+    private var urlRevisions: [String: Int] = [:]
     private var generation = 0
     private var prefetchRevision = 0
 
@@ -41,6 +43,18 @@ final class ImagePipeline {
         inFlight.values.forEach { $0.cancel() }
         cache.removeAllObjects()
         inFlight.removeAll()
+        cachedKeys.removeAll()
+        urlRevisions.removeAll()
+    }
+
+    /// Drops every cached size of one file, e.g. after its contents changed on disk.
+    func invalidate(_ url: URL) {
+        urlRevisions[url.path, default: 0] += 1
+        for key in cachedKeys.removeValue(forKey: url.path) ?? [] {
+            cache.removeObject(forKey: key as NSString)
+            inFlight.removeValue(forKey: key)?.cancel()
+        }
+        inFlight.keys.filter { $0.hasPrefix("\(url.path)|") }.forEach { inFlight.removeValue(forKey: $0)?.cancel() }
     }
 
     func cachedImage(at url: URL, maxPixel: Int) -> NSImage? {
@@ -65,6 +79,7 @@ final class ImagePipeline {
         let key = cacheKey(url, maxPixel)
         if let cached = cache.object(forKey: key as NSString) { return cached }
         let currentGeneration = generation
+        let urlRevision = urlRevisions[url.path]
         let decode: Task<CGImage?, Never>
         if let pending = inFlight[key] {
             decode = pending
@@ -78,12 +93,13 @@ final class ImagePipeline {
             inFlight[key] = decode
         }
         let decoded = await decode.value
-        guard currentGeneration == generation else { return nil }
+        guard currentGeneration == generation, urlRevision == urlRevisions[url.path] else { return nil }
         if let cached = cache.object(forKey: key as NSString) { return cached }
         inFlight[key] = nil
         guard let decoded else { return nil }
         let image = NSImage(cgImage: decoded, size: NSSize(width: decoded.width, height: decoded.height))
         cache.setObject(image, forKey: key as NSString, cost: decoded.width * decoded.height * 4)
+        cachedKeys[url.path, default: []].insert(key)
         return image
     }
 

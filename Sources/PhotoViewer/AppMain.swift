@@ -162,7 +162,7 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
         addItem("Show Selected Photo in Finder", to: fileMenu, action: #selector(showSelectedInFinder),
                 key: "f", modifiers: [.command, .shift])
         addItem("Show Current Folder in Finder", to: fileMenu, action: #selector(showFolderInFinder))
-        addItem("Search Folders", to: fileMenu, action: #selector(searchFolders), key: "f", modifiers: [.command])
+        addItem("Filter Folders", to: fileMenu, action: #selector(searchFolders), key: "f", modifiers: [.command])
         addItem("Remove Current Pinned Folder", to: fileMenu, action: #selector(unpinCurrentFolder))
         fileItem.submenu = fileMenu
         main.addItem(fileItem)

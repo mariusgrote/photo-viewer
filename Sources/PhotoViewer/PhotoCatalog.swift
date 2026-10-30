@@ -87,7 +87,8 @@ struct PhotoDetails {
            let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
            let width = props[kCGImagePropertyPixelWidth] as? Int,
            let height = props[kCGImagePropertyPixelHeight] as? Int {
-            dimensions = "\(width) × \(height)"
+            let orientation = (props[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+            dimensions = ExifOrientation.swapsDimensions(orientation) ? "\(height) × \(width)" : "\(width) × \(height)"
         }
         return PhotoDetails(dimensions: dimensions, fileSize: size, format: url.pathExtension.uppercased())
     }

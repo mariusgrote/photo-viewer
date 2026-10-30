@@ -131,19 +131,40 @@ final class BrowserModelTests: XCTestCase {
         XCTAssertFalse(node.isLoadingChildren)
     }
 
-    func testFolderSearchFindsNestedFoldersWithoutLoadingSidebarRows() throws {
+    func testSelectingFolderWithoutPhotosExpandsItsSubfolders() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let nested = root.appendingPathComponent("Trips/Alpine Lake")
-        let hidden = root.appendingPathComponent(".hidden/Alpine Secret")
-        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: hidden, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Child"), withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
+        let model = BrowserModel(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)), restoreOnLaunch: false)
+        model.pin(root)
+        let node = try XCTUnwrap(model.roots.first)
+        model.selectFolder(root)
+        await waitUntil { node.isExpanded && node.hasLoadedChildren }
+        XCTAssertEqual(model.folder, root.standardizedFileURL)
+        XCTAssertTrue(model.photos.isEmpty)
+        XCTAssertTrue(node.isExpanded)
+        XCTAssertEqual(node.children.map(\.name), ["Child"])
 
-        let results = FolderSearch.find("alpine", under: [root, root.appendingPathComponent("Trips")])
+        // A later refresh must respect a user's explicit collapse.
+        node.toggleExpansion()
+        model.refresh()
+        await waitUntil { !model.isLoading }
+        XCTAssertFalse(node.isExpanded)
+    }
 
-        XCTAssertEqual(results.map { $0.url.resolvingSymlinksInPath().standardizedFileURL },
-                       [nested.resolvingSymlinksInPath().standardizedFileURL])
-        XCTAssertEqual(FolderSearch.find("  ", under: [root]).count, 0)
+    func testSelectingFolderWithPhotosDoesNotExpandIt() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Child"), withIntermediateDirectories: true)
+        try Data().write(to: root.appendingPathComponent("photo.jpg"))
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = BrowserModel(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)), restoreOnLaunch: false)
+        model.pin(root)
+        let node = try XCTUnwrap(model.roots.first)
+        model.selectFolder(root)
+        await waitUntil { model.folder == root.standardizedFileURL && !model.isLoading }
+        XCTAssertEqual(model.photos.count, 1)
+        XCTAssertFalse(node.isExpanded)
+        XCTAssertFalse(node.hasLoadedChildren)
     }
 
     private func waitUntil(_ condition: () -> Bool) async {

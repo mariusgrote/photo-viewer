@@ -3,130 +3,6 @@ import Combine
 import Darwin
 import Foundation
 
-struct FolderSearchResult: Identifiable {
-    let url: URL
-    let path: String
-
-    var id: URL { url }
-    var name: String { url.lastPathComponent }
-}
-
-enum FolderSearch {
-    nonisolated static func find(_ query: String, under roots: [URL]) -> [FolderSearchResult] {
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !term.isEmpty else { return [] }
-
-        var results: [FolderSearchResult] = []
-        var seen = Set<URL>()
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
-        for root in roots {
-            if Task.isCancelled { break }
-            guard FolderNode.isDirectory(root) else { continue }
-            let rootURL = root.resolvingSymlinksInPath().standardizedFileURL
-            if rootURL.lastPathComponent.localizedStandardContains(term), seen.insert(rootURL).inserted {
-                results.append(FolderSearchResult(url: rootURL, path: rootURL.path))
-            }
-            guard let enumerator = FileManager.default.enumerator(
-                at: rootURL, includingPropertiesForKeys: keys,
-                options: [.skipsHiddenFiles, .skipsPackageDescendants]
-            ) else { continue }
-            for case let url as URL in enumerator {
-                if Task.isCancelled { break }
-                guard let values = try? url.resourceValues(forKeys: Set(keys)), values.isDirectory == true,
-                      values.isSymbolicLink != true else { continue }
-                let normalized = url.standardizedFileURL
-                if normalized.lastPathComponent.localizedStandardContains(term), seen.insert(normalized).inserted {
-                    results.append(FolderSearchResult(url: normalized, path: normalized.path))
-                }
-            }
-        }
-        return results.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
-    }
-}
-
-@MainActor
-final class FolderNode: ObservableObject, Identifiable {
-    let url: URL
-    @Published var children: [FolderNode] = []
-    @Published private(set) var isExpanded = false
-    @Published private(set) var isAvailable = true
-    @Published private(set) var hasLoadedChildren = false
-    @Published private(set) var isLoadingChildren = false
-    private var needsReload = false
-    private var loadRevision = 0
-
-    init(_ url: URL) { self.url = url }
-    nonisolated var id: URL { url }
-    var name: String { url.lastPathComponent }
-
-    func toggleExpansion() {
-        isExpanded.toggle()
-        if isExpanded { loadChildren() }
-    }
-
-    func loadChildren() {
-        guard !hasLoadedChildren, !isLoadingChildren else { return }
-        reloadChildren()
-    }
-
-    func refreshChildren(of folder: URL) {
-        if url == folder, hasLoadedChildren { reloadChildren() }
-        else { children.forEach { $0.refreshChildren(of: folder) } }
-    }
-
-    func refreshAvailability() {
-        let url = url
-        Task.detached(priority: .utility) {
-            let available = Self.isDirectory(url)
-            await MainActor.run {
-                self.isAvailable = available
-                if available, self.isExpanded { self.loadChildren() }
-            }
-        }
-        children.forEach { $0.refreshAvailability() }
-    }
-
-    private func reloadChildren() {
-        guard !isLoadingChildren else {
-            needsReload = true
-            return
-        }
-        isLoadingChildren = true
-        loadRevision += 1
-        let revision = loadRevision
-        let url = url
-        Task.detached(priority: .utility) {
-            let keys: Set<URLResourceKey> = [.isDirectoryKey]
-            let urls = try? FileManager.default.contentsOfDirectory(
-                at: url, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]
-            )
-            let folders = urls?.filter { (try? $0.resourceValues(forKeys: keys).isDirectory) == true }
-                .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-            await MainActor.run {
-                guard self.loadRevision == revision else { return }
-                self.isLoadingChildren = false
-                self.isAvailable = folders != nil
-                if let folders {
-                    let existing = Dictionary(uniqueKeysWithValues: self.children.map { ($0.url, $0) })
-                    self.children = folders.map { existing[$0] ?? FolderNode($0) }
-                    self.hasLoadedChildren = true
-                    if folders.isEmpty { self.isExpanded = false }
-                }
-                if self.needsReload {
-                    self.needsReload = false
-                    self.reloadChildren()
-                }
-            }
-        }
-    }
-
-    nonisolated static func isDirectory(_ url: URL) -> Bool {
-        var isDirectory: ObjCBool = false
-        return url.isFileURL && FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
-            && isDirectory.boolValue
-    }
-}
-
 @MainActor
 final class FolderWatcher {
     private var source: DispatchSourceFileSystemObject?
@@ -168,7 +44,10 @@ final class FolderWatcher {
 
 @MainActor
 final class BrowserModel: ObservableObject {
-    @Published var roots: [FolderNode] = []
+    @Published var roots: [FolderNode] = [] {
+        didSet { folderTree.observe(roots) }
+    }
+    let folderTree = FolderTreeObserver()
     @Published var folder: URL?
     @Published var photos: [Photo] = []
     @Published var selectedURL: URL?
@@ -202,6 +81,7 @@ final class BrowserModel: ObservableObject {
     private let watcher = FolderWatcher()
     private var scanRevision = 0
     private var folderSelectionRevision = 0
+    private var folderToExpandIfEmpty: URL?
     private var wrapRevision = 0
     var onPinnedFoldersChanged: (([URL]) -> Void)?
 
@@ -214,6 +94,7 @@ final class BrowserModel: ObservableObject {
         restoreLastPosition = defaults.bool(forKey: "restoreLastPosition")
         sortOrder = PhotoSort(rawValue: defaults.string(forKey: "sortOrder") ?? "") ?? .filename
         roots = (defaults.stringArray(forKey: "favoriteFolders") ?? []).map { FolderNode(URL(fileURLWithPath: $0)) }
+        folderTree.observe(roots)
         if restoreOnLaunch && restoreLastPosition, let path = defaults.string(forKey: "lastFolder") {
             let url = URL(fileURLWithPath: path)
             selectFolder(url, restoring: true)
@@ -289,6 +170,7 @@ final class BrowserModel: ObservableObject {
     }
 
     private func activateFolder(_ normalized: URL, restoring: Bool) {
+        folderToExpandIfEmpty = restoring ? nil : normalized
         folder = normalized
         defaults.set(normalized.path, forKey: "lastFolder")
         errorMessage = nil
@@ -331,6 +213,10 @@ final class BrowserModel: ObservableObject {
                 self.isLoading = false
                 switch result {
                 case .success(let photos):
+                    if self.folderToExpandIfEmpty == folder {
+                        self.folderToExpandIfEmpty = nil
+                        if photos.isEmpty { self.roots.forEach { $0.expandFolder(folder) } }
+                    }
                     if self.photos != photos {
                         ImagePipeline.shared.clear()
                         self.imageRevision += 1
@@ -347,6 +233,7 @@ final class BrowserModel: ObservableObject {
                     self.loadSelectedCaptureDate()
                     self.savePosition()
                 case .failure(let error):
+                    self.folderToExpandIfEmpty = nil
                     self.errorMessage = error.localizedDescription
                     self.photos = []
                     self.selectedURL = nil

@@ -320,14 +320,19 @@ private struct ThumbnailCell: View, Equatable {
     let onSelect: () -> Void
     let onOpen: () -> Void
     @State private var image: NSImage?
+    /// What `image` shows, without its size: while a new thumbnail size decodes, the cell keeps
+    /// showing the old one scaled, instead of flashing the placeholder.
+    @State private var imageContent: String?
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.photo == rhs.photo && lhs.selection === rhs.selection && lhs.pixelSize == rhs.pixelSize
             && lhs.imageRevision == rhs.imageRevision && lhs.pipeline === rhs.pipeline
     }
 
+    private var content: String { "\(photo.url.path)|\(photo.signature.cacheIdentity)|\(imageRevision)" }
+
     var body: some View {
-        let displayedImage = image ?? pipeline.cachedImage(for: photo, maxPixel: pixelSize)
+        let displayedImage = image ?? pipeline.cachedThumbnail(for: photo, maxPixel: pixelSize)
         VStack(spacing: 7) {
             ZStack {
                 RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .quaternaryLabelColor).opacity(0.2))
@@ -350,10 +355,13 @@ private struct ThumbnailCell: View, Equatable {
         // instead of typing into the field.
         .onTapGesture(count: 2) { endTextEditing(); onOpen() }
         .onTapGesture(count: 1) { endTextEditing(); onSelect() }
-        .task(id: "\(photo.url.path)|\(photo.signature.cacheIdentity)|\(pixelSize)|\(imageRevision)") {
-            image = nil
+        .task(id: "\(content)|\(pixelSize)") {
+            if imageContent != content { image = nil }
             let loaded = await pipeline.image(for: photo, maxPixel: pixelSize)
-            if !Task.isCancelled { image = loaded }
+            if !Task.isCancelled, let loaded {
+                image = loaded
+                imageContent = content
+            }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(photo.name)

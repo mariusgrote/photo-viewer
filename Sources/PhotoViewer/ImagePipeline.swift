@@ -190,6 +190,25 @@ final class ImagePipeline {
         cache.object(forKey: cacheKey(photo.url, photo.signature, size) as NSString)
     }
 
+    /// The grid thumbnail at `maxPixel`, or else the cached one of another grid size closest to
+    /// it, so a cell that appears after the thumbnail size changed shows the photo, scaled, while
+    /// the new size decodes.
+    func cachedThumbnail(for photo: Photo, maxPixel: Int) -> NSImage? {
+        if let exact = cachedImage(for: photo, maxPixel: maxPixel) { return exact }
+        guard let keys = cachedKeys[photo.url.path] else { return nil }
+        let prefix = cacheKey(photo.url, photo.signature, DecodeSize(maxPixel: 0)).dropLast()
+        let sizes = keys.compactMap { key -> Int? in
+            guard key.hasPrefix(prefix), let size = Int(key.dropFirst(prefix.count)),
+                  size > 0, size < Self.photoViewPixelSize else { return nil }
+            return size
+        }
+        // Closest first; of two as close, the sharper one.
+        for size in sizes.sorted(by: { (abs($0 - maxPixel), -$0) < (abs($1 - maxPixel), -$1) }) {
+            if let image = cachedImage(for: photo, maxPixel: size) { return image }
+        }
+        return nil
+    }
+
     func cachedImage(at url: URL, signature: FileSignature?, maxPixel: Int) -> NSImage? {
         cache.object(forKey: cacheKey(url, signature, DecodeSize(maxPixel: maxPixel)) as NSString)
     }

@@ -94,11 +94,11 @@ final class PhotoCacheTests: XCTestCase {
         XCTAssertEqual(decoder.count("a.png"), 2)
 
         // Rotation invalidates the rotated file only.
-        let controller = PhotoRotationController(rotate: { url in
+        let controller = PhotoRotationController(rotate: { url, _ in
             try PhotoCacheTests.change(url, offset: 20)
             return 6
         }, checkSupport: { _ in .supported })
-        await controller.rotateClockwise(b.url, in: left)
+        await controller.rotate(b.url, .clockwise, in: left)
         XCTAssertNil(controller.errorMessage)
         XCTAssertNil(pipeline.cachedImage(for: b, maxPixel: 64))
         XCTAssertNotNil(pipeline.cachedImage(for: changedA, maxPixel: 64))
@@ -127,11 +127,11 @@ final class PhotoCacheTests: XCTestCase {
         let pending = Task { await pipeline.image(for: a, maxPixel: 64) }
         await waitUntil { decoder.count("a.png") == 1 }
 
-        let controller = PhotoRotationController(rotate: { url in
+        let controller = PhotoRotationController(rotate: { url, _ in
             try PhotoCacheTests.change(url, offset: 10)
             return 6
         }, checkSupport: { _ in .supported })
-        await controller.rotateClockwise(a.url, in: left)
+        await controller.rotate(a.url, .clockwise, in: left)
         XCTAssertNil(controller.errorMessage)
 
         // The other browser picks up the new version without a folder switch.

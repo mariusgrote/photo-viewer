@@ -151,6 +151,17 @@ final class BrowserModel: ObservableObject {
         saveRoots()
     }
 
+    /// The loaded sidebar node for `url`, if the tree has reached it.
+    func folderNode(_ url: URL) -> FolderNode? {
+        let target = url.standardizedFileURL
+        var pending = roots
+        while let node = pending.popLast() {
+            if node.url.standardizedFileURL == target { return node }
+            pending.append(contentsOf: node.children)
+        }
+        return nil
+    }
+
     func unpin(_ url: URL) {
         let normalized = url.standardizedFileURL
         roots.removeAll { $0.url == normalized }

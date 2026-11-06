@@ -7,6 +7,10 @@
 #   --threshold <percent>                     Allowed slowdown of a median (default 25).
 #   --summary <file>                          Append the Markdown comparison to this file.
 #
+# When comparing, each side runs once. Benchmarks that look slower then run twice more, the sides
+# alternating, and fail only if they were slower every time. A machine that slows down partway
+# through slows one side once, so this rules it out without running every benchmark again.
+#
 # Results are written to .build/benchmarks/. Compare on an idle machine on power: numbers from
 # different machines, or from a busy one, are not comparable.
 set -eu
@@ -31,10 +35,10 @@ current="$out_dir/current.jsonl"
 base="$out_dir/base.jsonl"
 rm -f "$current" "$base"
 
+# Appends a result line per benchmark to $2. $3 limits the run to some tests.
 run_benchmarks() {
-    rm -f "$2"
     (cd "$1" && PHOTOVIEWER_BENCHMARKS=1 PHOTOVIEWER_BENCHMARK_OUTPUT="$2" \
-        swift test -c release --filter PhotoViewerBenchmarks)
+        swift test -c release --filter "${3:-PhotoViewerBenchmarks}")
 }
 
 report() {
@@ -87,4 +91,13 @@ if ! run_benchmarks "$base_dir" "$base"; then
     exit 0
 fi
 run_benchmarks "$root" "$current"
+
+suspects=$(swift scripts/compare-benchmarks.swift --threshold "$threshold" --suspects "$base" "$current")
+if [ -n "$suspects" ]; then
+    echo "Running again to confirm: $(echo "$suspects" | tr '|' ' ')"
+    run_benchmarks "$root" "$current" "$suspects"
+    run_benchmarks "$base_dir" "$base" "$suspects"
+    run_benchmarks "$base_dir" "$base" "$suspects"
+    run_benchmarks "$root" "$current" "$suspects"
+fi
 report --threshold "$threshold" --base-label "$compare" "$base" "$current"

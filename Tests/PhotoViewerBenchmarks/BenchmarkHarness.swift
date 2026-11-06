@@ -9,6 +9,8 @@ struct BenchmarkResult: Codable {
     let median: Double
     let min: Double
     let samples: [Double]
+    /// The test that recorded it, as `Class/testMethod`, so a suspected regression can be re-run alone.
+    let test: String
 }
 
 /// Base class for benchmarks. They are skipped unless `PHOTOVIEWER_BENCHMARKS=1`, so a plain
@@ -34,7 +36,7 @@ class BenchmarkCase: XCTestCase {
         }
         let sorted = samples.sorted()
         let result = BenchmarkResult(name: name, unit: "ms", median: sorted[sorted.count / 2],
-                                     min: sorted[0], samples: samples)
+                                     min: sorted[0], samples: samples, test: testFilter)
         print(String(format: "[benchmark] %@: median %.2f ms, min %.2f ms", name, result.median, result.min))
         guard let path = ProcessInfo.processInfo.environment["PHOTOVIEWER_BENCHMARK_OUTPUT"] else { return }
         var line = try JSONEncoder().encode(result)
@@ -46,6 +48,14 @@ class BenchmarkCase: XCTestCase {
         } else {
             try line.write(to: URL(fileURLWithPath: path))
         }
+    }
+
+    /// This test as `swift test --filter` names it: `Class/testMethod`. XCTest names it
+    /// `-[Module.Class testMethod]`.
+    private var testFilter: String {
+        let parts = name.trimmingCharacters(in: CharacterSet(charactersIn: "-[]")).split(separator: " ")
+        guard parts.count == 2, let type = parts[0].split(separator: ".").last else { return name }
+        return "\(type)/\(parts[1])"
     }
 
     func measure(_ work: () async throws -> Void) async rethrows -> Duration {

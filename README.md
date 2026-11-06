@@ -19,6 +19,7 @@ A native macOS viewer for browsing photo folders already on disk. Pin folders, s
 ./scripts/build.sh                 # packages dist/Photo Viewer.app (ad hoc signed)
 open dist/Photo\ Viewer.app
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test
+./scripts/benchmark.sh --compare main   # times hot paths here and on main
 ./scripts/make-icon.sh             # rebuilds Assets/AppIcon.icns
 ```
 

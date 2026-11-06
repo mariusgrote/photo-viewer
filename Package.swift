@@ -7,7 +7,8 @@ let package = Package(
     products: [.executable(name: "PhotoViewer", targets: ["PhotoViewer"])],
     targets: [
         .executableTarget(name: "PhotoViewer"),
-        .testTarget(name: "PhotoViewerTests", dependencies: ["PhotoViewer"])
+        .testTarget(name: "PhotoViewerTests", dependencies: ["PhotoViewer"]),
+        .testTarget(name: "PhotoViewerBenchmarks", dependencies: ["PhotoViewer"])
     ],
     swiftLanguageModes: [.v5]
 )

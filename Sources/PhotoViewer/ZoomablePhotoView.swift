@@ -12,10 +12,7 @@ struct ZoomablePhotoView: NSViewRepresentable {
     let onDoubleClick: () -> Void
 
     func makeNSView(context: Context) -> PhotoCanvasView {
-        let view = PhotoCanvasView()
-        view.wantsLayer = true
-        view.layer?.masksToBounds = true
-        return view
+        PhotoCanvasView()
     }
 
     func updateNSView(_ view: PhotoCanvasView, context: Context) {
@@ -26,8 +23,16 @@ struct ZoomablePhotoView: NSViewRepresentable {
     }
 }
 
+/// Shows a photo with zoom and pan. The photo is a layer's contents, so panning and zooming only
+/// move the layer and the GPU composites it; nothing is redrawn. Photos too large for one GPU
+/// texture are drawn on the CPU instead.
 final class PhotoCanvasView: NSView {
+    /// Core Animation cannot show contents larger than a GPU texture, 16384 pixels on current Macs.
+    static let maximumLayerPixels = 16_384
+
+    private let imageLayer = CALayer()
     private var photoImage: NSImage?
+    private var layerImage: CGImage?
     private var photoID: URL?
     private var actualSize = false
     private var zoomScale = 1.0
@@ -42,6 +47,32 @@ final class PhotoCanvasView: NSView {
     private var onDoubleClick: (() -> Void)?
 
     override var isFlipped: Bool { true }
+    override var wantsUpdateLayer: Bool { layerImage != nil }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        layer?.masksToBounds = true
+        layer?.backgroundColor = NSColor.black.cgColor
+        imageLayer.minificationFilter = .trilinear
+        imageLayer.contentsGravity = .resize
+        imageLayer.isOpaque = false
+        layer?.addSublayer(imageLayer)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    /// The photo's frame in view coordinates, for tests.
+    var imageFrame: CGRect {
+        guard let photoImage else { return .zero }
+        return CGRect(origin: imageOrigin, size: CGSize(width: photoImage.size.width * displayScale,
+                                                        height: photoImage.size.height * displayScale))
+    }
+
+    var drawsWithLayer: Bool { layerImage != nil }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -64,6 +95,7 @@ final class PhotoCanvasView: NSView {
         let zoomChanged = self.actualSize != actualSize || self.zoomScale != zoomScale
             || self.isOriginal != isOriginal || self.isFullScreen != isFullScreen
         self.photoImage = image
+        if imageChanged { updateLayerImage() }
         self.photoID = photoID
         self.actualSize = actualSize
         self.zoomScale = zoomScale
@@ -79,7 +111,14 @@ final class PhotoCanvasView: NSView {
         }
     }
 
+    override func updateLayer() {
+        // Clears what draw(_:) left behind for an earlier photo too large for a layer.
+        layer?.contents = nil
+        layer?.backgroundColor = NSColor.black.cgColor
+    }
+
     override func draw(_ dirtyRect: NSRect) {
+        guard layerImage == nil else { return }
         NSGraphicsContext.saveGraphicsState()
         NSBezierPath(rect: bounds).addClip()
         defer { NSGraphicsContext.restoreGraphicsState() }
@@ -117,7 +156,7 @@ final class PhotoCanvasView: NSView {
         imageOrigin.x += event.scrollingDeltaX
         imageOrigin.y += event.scrollingDeltaY
         imageOrigin = constrainedOrigin(imageOrigin, imageSize: photoImage.size, scale: displayScale)
-        needsDisplay = true
+        showImageFrame()
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -136,7 +175,7 @@ final class PhotoCanvasView: NSView {
         imageOrigin.y += point.y - dragPoint.y
         imageOrigin = constrainedOrigin(imageOrigin, imageSize: photoImage.size, scale: displayScale)
         self.dragPoint = point
-        needsDisplay = true
+        showImageFrame()
     }
 
     override func mouseUp(with event: NSEvent) { dragPoint = nil }
@@ -154,7 +193,31 @@ final class PhotoCanvasView: NSView {
                               y: anchor.y - oldPoint.y * photoImage.size.height * displayScale)
         imageOrigin = constrainedOrigin(imageOrigin, imageSize: photoImage.size, scale: displayScale)
         previousSize = photoImage.size
+        showImageFrame()
+    }
+
+    private func updateLayerImage() {
+        let cgImage = photoImage?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        let fitsTexture = cgImage.map { max($0.width, $0.height) <= Self.maximumLayerPixels } ?? false
+        layerImage = fitsTexture ? cgImage : nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        imageLayer.contents = layerImage
+        imageLayer.isHidden = layerImage == nil
+        CATransaction.commit()
         needsDisplay = true
+    }
+
+    /// Moves the photo layer to the current origin and scale, or redraws a photo drawn on the CPU.
+    private func showImageFrame() {
+        guard layerImage != nil else {
+            needsDisplay = true
+            return
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        imageLayer.frame = imageFrame
+        CATransaction.commit()
     }
 
     private func cursorPoint() -> CGPoint {
@@ -180,7 +243,7 @@ final class PhotoCanvasView: NSView {
                                                         to: scale, around: anchor)
         displayScale = scale
         imageOrigin = constrainedOrigin(origin, imageSize: imageSize, scale: scale)
-        needsDisplay = true
+        showImageFrame()
     }
 
     private func constrainedOrigin(_ origin: CGPoint, imageSize: CGSize, scale: CGFloat) -> CGPoint {

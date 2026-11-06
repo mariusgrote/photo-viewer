@@ -42,6 +42,18 @@ final class FolderWatcher {
     deinit { source?.cancel() }
 }
 
+/// The selection as the grid shows it. Views read it through Observation, so a change updates
+/// only the views that read it: the two cells whose highlight changes and the scroll follower,
+/// not the grid's body over every photo.
+@MainActor @Observable
+final class GridSelection {
+    /// The selected photo, or nil while the grid is hidden behind the photo view, so moving
+    /// through photos there doesn't touch the grid.
+    fileprivate(set) var url: URL?
+    /// Increases when the keyboard moved the selection and the grid should scroll to it.
+    fileprivate(set) var scrollRequest = 0
+}
+
 @MainActor
 final class BrowserModel: ObservableObject {
     @Published var roots: [FolderNode] = [] {
@@ -54,10 +66,11 @@ final class BrowserModel: ObservableObject {
             photoIndex = Dictionary(photos.enumerated().map { ($1.url, $0) }, uniquingKeysWith: { first, _ in first })
         }
     }
-    @Published var selectedURL: URL?
+    @Published var selectedURL: URL? { didSet { updateGridSelection() } }
     @Published var selectedCaptureDate: Date?
-    @Published var isSingleView = false
-    @Published var isFullScreen = false
+    @Published var isSingleView = false { didSet { updateGridSelection() } }
+    @Published var isFullScreen = false { didSet { updateGridSelection() } }
+    let gridSelection = GridSelection()
     @Published var showFolderSidebar = true
     @Published var showDetailsSidebar = false
     @Published var showShortcuts = false
@@ -67,7 +80,6 @@ final class BrowserModel: ObservableObject {
     @Published var thumbnailSize: Double = 170
     @Published var gridThumbnailPixelSize = 384
     @Published var gridColumns = 4
-    @Published var keyboardSelectionRevision = 0
     @Published var imageRevision = 0
     @Published var isLoading = false
     @Published var errorMessage: String?
@@ -292,6 +304,11 @@ final class BrowserModel: ObservableObject {
         }
     }
 
+    private func updateGridSelection() {
+        let url = isSingleView || isFullScreen ? nil : selectedURL
+        if gridSelection.url != url { gridSelection.url = url }
+    }
+
     func selectPhoto(_ url: URL) {
         guard photoIndex[url] != nil else { return }
         if selectedURL != url { resetZoom() }
@@ -334,13 +351,13 @@ final class BrowserModel: ObservableObject {
         guard !photos.isEmpty else { return }
         let target = min(max(selectedIndex + delta, 0), photos.count - 1)
         selectPhoto(photos[target].url)
-        keyboardSelectionRevision += 1
+        gridSelection.scrollRequest += 1
     }
 
     func selectBoundaryPhoto(last: Bool) {
         guard let photo = last ? photos.last : photos.first else { return }
         selectPhoto(photo.url)
-        if !isSingleView { keyboardSelectionRevision += 1 }
+        if !isSingleView { gridSelection.scrollRequest += 1 }
     }
 
     func adjustThumbnailSize(by amount: Double) {

@@ -5,6 +5,7 @@ struct ContentView: View {
     @ObservedObject var model: BrowserModel
     @State private var showGridOptions = false
     @State private var folderSidebarWidth = FolderSidebarLayout.defaultWidth
+    @State private var isDropTargeted = false
     @ObservedObject var rotation: PhotoRotationController
 
     var body: some View {
@@ -23,7 +24,7 @@ struct ContentView: View {
 
             VStack(spacing: 0) {
                 if !model.isFullScreen { toolbar }
-                content
+                folderContent
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .alert("Photo not rotated", isPresented: Binding(
@@ -119,6 +120,26 @@ struct ContentView: View {
         .overlay(alignment: .bottom) { Divider() }
     }
 
+    /// The open folder's photos, which accept photos dropped from Finder or another window.
+    @ViewBuilder private var folderContent: some View {
+        if let folder = model.folder {
+            content
+                .fileDropTarget(into: folder, isTargeted: $isDropTargeted) { urls in
+                    model.addPhotos(urls, to: folder)
+                }
+                .overlay {
+                    if isDropTargeted {
+                        RoundedRectangle(cornerRadius: 6)
+                            .strokeBorder(Color.accentColor, lineWidth: 3)
+                            .padding(3)
+                            .allowsHitTesting(false)
+                    }
+                }
+        } else {
+            content
+        }
+    }
+
     @ViewBuilder private var content: some View {
         if model.folder == nil {
             ContentUnavailableView("Choose a folder", systemImage: "photo.on.rectangle.angled", description:
@@ -129,8 +150,10 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if model.photos.isEmpty {
             ContentUnavailableView("No photos in this folder", systemImage: "photo", description:
-                Text("Select another folder in the sidebar."))
+                Text("Select another folder in the sidebar, or drag photos here to copy them in."))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .contextMenu { FolderContextMenu(model: model) }
         } else {
             ZStack {
                 PhotoGridView(model: model, rotation: rotation, photos: model.photos,
@@ -190,6 +213,7 @@ struct ContentView: View {
                 shortcut("Full screen", "⌃⌘F / F")
                 shortcut("Rotate left / right", "⌘L / ⌘R")
                 shortcut("Copy photo / as pathname", "⌘C / ⌥⌘C")
+                shortcut("Paste photos into folder", "⌘V")
                 shortcut("Refresh folder", "⇧⌘R")
                 shortcut("Show selection in Finder", "⌘⇧F")
                 shortcut("Shortcuts", "?")
@@ -257,6 +281,8 @@ private struct PhotoGridView: View, Equatable {
                     }
                     .padding(PhotoGridLayout.padding)
                 }
+                // Right-clicking between photos offers the folder's actions; cells have their own.
+                .contextMenu { FolderContextMenu(model: model) }
                 .background { ScrollToKeyboardSelection(selection: model.gridSelection, proxy: proxy) }
                 .onAppear {
                     model.gridColumns = count
@@ -355,6 +381,7 @@ private struct ThumbnailCell: View, Equatable {
         // instead of typing into the field.
         .onTapGesture(count: 2) { endTextEditing(); onOpen() }
         .onTapGesture(count: 1) { endTextEditing(); onSelect() }
+        .fileDragSource(photo.url, image: { displayedImage }, onStart: onSelect)
         .task(id: "\(content)|\(pixelSize)") {
             if imageContent != content { image = nil }
             let loaded = await pipeline.image(for: photo, maxPixel: pixelSize)

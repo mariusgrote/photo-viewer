@@ -89,6 +89,27 @@ struct PhotoContextMenu: View {
     }
 }
 
+/// Actions offered when right-clicking the open folder's empty space in the grid, as Finder
+/// offers for a window's background.
+struct FolderContextMenu: View {
+    let model: BrowserModel
+
+    var body: some View {
+        if let folder = model.folder {
+            Button("Open in Finder") { NSWorkspace.shared.open(folder) }
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+            Divider()
+            Button("Paste") { model.addPhotos(PhotoFileTransfer.fileURLs(on: .general), to: folder) }
+                .disabled(!PhotoFileTransfer.hasFileURLs(on: .general))
+            Divider()
+            Picker("Sort By", selection: Binding(get: { model.sortOrder }, set: { model.sortOrder = $0 })) {
+                ForEach(PhotoSort.allCases) { Text($0.title).tag($0) }
+            }
+            Button("Refresh Folder") { model.refresh() }
+        }
+    }
+}
+
 /// Names the app that opens a file type, cached per extension because menus are built for every cell.
 @MainActor
 enum DefaultApp {

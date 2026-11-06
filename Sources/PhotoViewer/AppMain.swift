@@ -163,6 +163,7 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
         addItem("Open With Default App", to: fileMenu, action: #selector(openWithDefaultApp))
         addItem("Show Selected Photo in Finder", to: fileMenu, action: #selector(showSelectedInFinder),
                 key: "f", modifiers: [.command, .shift])
+        addItem("Open Current Folder in Finder", to: fileMenu, action: #selector(openFolderInFinder))
         addItem("Show Current Folder in Finder", to: fileMenu, action: #selector(showFolderInFinder))
         addItem("Filter Folders", to: fileMenu, action: #selector(searchFolders), key: "f", modifiers: [.command])
         addItem("Remove Current Pinned Folder", to: fileMenu, action: #selector(unpinCurrentFolder))
@@ -171,13 +172,14 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
 
         let editItem = NSMenuItem()
         let editMenu = NSMenu(title: "Edit")
-        // Cut, Paste and Select All serve the folder filter field; Copy also copies the selected photo.
+        // Cut and Select All serve the folder filter field. Copy also copies the selected photo,
+        // and Paste copies files copied in Finder into the open folder.
         editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         addItem("Copy", to: editMenu, action: #selector(copySelection), key: "c", modifiers: [.command])
         let copyPath = addItem("Copy as Pathname", to: editMenu, action: #selector(copySelectedPathname),
                                key: "c", modifiers: [.command, .option])
         copyPath.isAlternate = true
-        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        addItem("Paste", to: editMenu, action: #selector(pasteItems(_:)), key: "v", modifiers: [.command])
         editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = editMenu
         main.addItem(editItem)
@@ -309,6 +311,9 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
             return model.selectedPhoto != nil
         case #selector(copySelection):
             return activeSession.window.firstResponder is NSText || model.selectedPhoto != nil
+        case #selector(pasteItems(_:)):
+            return activeSession.window.firstResponder is NSText
+                || (model.folder != nil && PhotoFileTransfer.hasFileURLs(on: .general))
         case #selector(rotateLeft), #selector(rotateRight):
             guard let url = model.selectedURL else { return false }
             return !activeSession.rotation.isRotating && PhotoRotation.mayBeRotatable(url)
@@ -317,7 +322,7 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
             return model.folder != nil
         case #selector(refreshSubfolders):
             return model.folder.flatMap(model.folderNode) != nil
-        case #selector(showFolderInFinder), #selector(refreshFolder), #selector(toggleSortOrder):
+        case #selector(showFolderInFinder), #selector(openFolderInFinder), #selector(refreshFolder), #selector(toggleSortOrder):
             return model.folder != nil
         case #selector(unpinCurrentFolder):
             return model.folder.map { folder in model.roots.contains { $0.url == folder } } ?? false
@@ -475,6 +480,13 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
             PhotoPasteboard.copyFile(photo.url)
         }
     }
+    @objc private func pasteItems(_ sender: Any?) {
+        if window.firstResponder is NSText {
+            NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: sender)
+        } else if let folder = model.folder {
+            model.addPhotos(PhotoFileTransfer.fileURLs(on: .general), to: folder)
+        }
+    }
     @objc private func copySelectedPathname() {
         if let photo = model.selectedPhoto { PhotoPasteboard.copyPathname(photo.url) }
     }
@@ -493,6 +505,9 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
     }
     @objc private func showFolderInFinder() {
         if let folder = model.folder { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+    }
+    @objc private func openFolderInFinder() {
+        if let folder = model.folder { NSWorkspace.shared.open(folder) }
     }
     @objc private func unpinCurrentFolder() {
         if let folder = model.folder { model.unpin(folder) }

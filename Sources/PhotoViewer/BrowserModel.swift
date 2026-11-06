@@ -201,6 +201,44 @@ final class BrowserModel: ObservableObject {
         return nil
     }
 
+    /// Copies the photos among `urls` into `folder`, as a drop or Paste does. Files that are not
+    /// photos, or are already in the folder, are left out. When `folder` is open, the first copy
+    /// is selected.
+    func addPhotos(_ urls: [URL], to folder: URL) {
+        Task {
+            let result = await Task.detached(priority: .userInitiated) {
+                PhotoFileTransfer.copy(urls, into: folder)
+            }.value
+            if let message = Self.message(for: result, sourceCount: urls.count) { errorMessage = message }
+            if let first = result.copied.first, folder.standardizedFileURL == self.folder {
+                refresh(selecting: first.lastPathComponent)
+            }
+        }
+    }
+
+    nonisolated static func message(for result: PhotoFileTransfer.Result, sourceCount: Int) -> String? {
+        if !result.failures.isEmpty {
+            return "Some photos were not copied.\n" + result.failures.joined(separator: "\n")
+        }
+        if result.copied.isEmpty, !result.skipped.contains(where: PhotoFileTransfer.isPhoto) {
+            return sourceCount == 1 ? "Only photos can be added to a folder here." : "None of these files are photos."
+        }
+        return nil
+    }
+
+    /// Pins the folders among `urls`, as dropping them on the sidebar does.
+    func pinFolders(_ urls: [URL]) {
+        Task {
+            let folders = await Task.detached(priority: .userInitiated) {
+                urls.map(\.standardizedFileURL).filter { FolderNode.isDirectory($0) }
+            }.value
+            if folders.isEmpty {
+                errorMessage = "Drop folders on the sidebar to pin them, or photos on a folder to copy them in."
+            }
+            folders.forEach(pin)
+        }
+    }
+
     func unpin(_ url: URL) {
         let normalized = url.standardizedFileURL
         roots.removeAll { $0.url == normalized }
@@ -304,7 +342,10 @@ final class BrowserModel: ObservableObject {
         }
     }
 
-    func refresh(restoring: Bool = false) {
+    /// Rescans the folder. `selecting` is the file name of a photo to select once the scan finds
+    /// it, such as one just copied in. A name, because the scan may spell the folder differently,
+    /// such as through /private.
+    func refresh(restoring: Bool = false, selecting: String? = nil) {
         guard let folder else { return }
         scanRevision += 1
         let revision = scanRevision
@@ -328,14 +369,19 @@ final class BrowserModel: ObservableObject {
                 let earlier = self.photos
                 self.photos = photos
                 self.invalidateChangedImages(from: earlier, to: photos)
+                let copied = selecting.flatMap { name in photos.first { $0.url.lastPathComponent == name } }
                 if restoring, let path = self.defaults.string(forKey: "lastPhoto") {
                     self.selectedURL = photos.first { $0.url.path == path }?.url ?? photos.first?.url
                     self.isSingleView = self.defaults.bool(forKey: "lastSingleView") && !photos.isEmpty
                 } else {
-                    self.selectedURL = previous.flatMap { self.photoIndex[$0] }.map { photos[$0].url } ?? photos.first?.url
+                    self.selectedURL = copied?.url
+                        ?? previous.flatMap { self.photoIndex[$0] }.map { photos[$0].url } ?? photos.first?.url
                 }
                 if photos.isEmpty { self.isSingleView = false }
                 if self.selectedURL != previous { self.resetZoom() }
+                if copied != nil, !self.isSingleView {
+                    self.gridSelection.scrollRequest += 1
+                }
                 self.loadSelectedCaptureDate()
                 self.savePosition()
             case .failure(let error):

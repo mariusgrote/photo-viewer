@@ -11,15 +11,28 @@ enum ExifOrientation {
     ]
 
     static func rotatedClockwise(_ orientation: Int) -> Int? {
+        rotated(orientation, .clockwise)
+    }
+
+    static func rotated(_ orientation: Int, _ direction: RotationDirection) -> Int? {
         guard (1...8).contains(orientation) else { return nil }
         let current = table[orientation - 1]
-        let target = ((current.quarterTurns + 1) % 4, current.mirrored)
+        let target = ((current.quarterTurns + direction.quarterTurns) % 4, current.mirrored)
         return table.firstIndex { $0 == target }.map { $0 + 1 }
     }
 
     static func swapsDimensions(_ orientation: Int) -> Bool {
         (5...8).contains(orientation)
     }
+}
+
+/// A quarter-turn direction. macOS calls counterclockwise "Rotate Left" and clockwise "Rotate Right".
+enum RotationDirection: Sendable {
+    case clockwise, counterclockwise
+
+    /// Clockwise quarter turns that produce this rotation.
+    var quarterTurns: Int { self == .clockwise ? 1 : 3 }
+    var title: String { self == .clockwise ? "Rotate Right" : "Rotate Left" }
 }
 
 enum PhotoRotationSupport: Equatable {
@@ -52,6 +65,11 @@ enum PhotoRotationError: LocalizedError, Equatable {
 enum PhotoRotation {
     static let unsupportedFormatMessage = "Rotation is available for JPEG photos only."
 
+    /// Cheap filename check used where reading the file first would be too slow, such as menus.
+    nonisolated static func mayBeRotatable(_ url: URL) -> Bool {
+        UTType(filenameExtension: url.pathExtension)?.conforms(to: .jpeg) == true
+    }
+
     nonisolated static func support(at url: URL) -> PhotoRotationSupport {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
         else { return .unsupported("The photo could not be read.") }
@@ -63,28 +81,30 @@ enum PhotoRotation {
         return .supported
     }
 
-    /// Rotates the photo 90° clockwise and returns its new EXIF orientation.
+    /// Rotates the photo 90° in `direction` and returns its new EXIF orientation.
     @discardableResult
-    nonisolated static func rotateClockwise(at url: URL, beforeReplacing: (() -> Void)? = nil) throws -> Int {
+    nonisolated static func rotate(at url: URL, _ direction: RotationDirection = .clockwise,
+                                   beforeReplacing: (() -> Void)? = nil) throws -> Int {
         var coordinationError: NSError?
         var result: Result<Int, Error> = .failure(PhotoRotationError.unreadable)
         NSFileCoordinator(filePresenter: nil).coordinate(
             writingItemAt: url, options: .forReplacing, error: &coordinationError
         ) { coordinatedURL in
-            result = Result { try rotateCoordinated(coordinatedURL, beforeReplacing: beforeReplacing) }
+            result = Result { try rotateCoordinated(coordinatedURL, direction, beforeReplacing: beforeReplacing) }
         }
         if let coordinationError { throw PhotoRotationError.writeFailed(coordinationError.localizedDescription) }
         return try result.get()
     }
 
-    nonisolated private static func rotateCoordinated(_ url: URL, beforeReplacing: (() -> Void)?) throws -> Int {
+    nonisolated private static func rotateCoordinated(_ url: URL, _ direction: RotationDirection,
+                                                     beforeReplacing: (() -> Void)?) throws -> Int {
         let fileManager = FileManager.default
         let before = try FileSnapshot(url)
         let original: Data
         do { original = try Data(contentsOf: url) } catch { throw PhotoRotationError.unreadable }
         guard try FileSnapshot(url) == before else { throw PhotoRotationError.changedDuringRotation }
 
-        let rotated = try rotatedData(original)
+        let rotated = try rotatedData(original, direction)
         let directory = url.deletingLastPathComponent()
         let temporary = directory.appendingPathComponent(".\(url.lastPathComponent).rotating-\(UUID().uuidString)")
         defer { try? fileManager.removeItem(at: temporary) }
@@ -116,7 +136,8 @@ enum PhotoRotation {
     }
 
     /// Produces the rotated file contents in memory and verifies them against the original.
-    nonisolated static func rotatedData(_ original: Data) throws -> (data: Data, orientation: Int) {
+    nonisolated static func rotatedData(_ original: Data, _ direction: RotationDirection = .clockwise) throws
+        -> (data: Data, orientation: Int) {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithData(original as CFData, options) else {
             throw PhotoRotationError.unreadable
@@ -127,7 +148,7 @@ enum PhotoRotation {
         }
         let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] ?? [:]
         let current = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
-        guard let target = ExifOrientation.rotatedClockwise(current) else {
+        guard let target = ExifOrientation.rotated(current, direction) else {
             throw PhotoRotationError.unsupported("The photo has an invalid orientation value (\(current)).")
         }
 

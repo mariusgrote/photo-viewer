@@ -5,6 +5,7 @@ struct ContentView: View {
     @ObservedObject var model: BrowserModel
     @State private var showGridOptions = false
     @State private var folderSidebarWidth = FolderSidebarLayout.defaultWidth
+    @ObservedObject var rotation: PhotoRotationController
 
     var body: some View {
         let showsFolders = model.showFolderSidebar && !model.isFullScreen
@@ -25,6 +26,14 @@ struct ContentView: View {
                 content
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .alert("Photo not rotated", isPresented: Binding(
+                get: { rotation.errorMessage != nil },
+                set: { if !$0 { rotation.errorMessage = nil } }
+            )) {
+                Button("OK") { rotation.errorMessage = nil }
+            } message: {
+                Text(rotation.errorMessage ?? "")
+            }
 
             if model.showDetailsSidebar && !model.isFullScreen {
                 Divider()
@@ -124,10 +133,10 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ZStack {
-                PhotoGridView(model: model)
+                PhotoGridView(model: model, rotation: rotation)
                     .opacity(model.isSingleView || model.isFullScreen ? 0 : 1)
                     .allowsHitTesting(!model.isSingleView && !model.isFullScreen)
-                PhotoViewerView(model: model)
+                PhotoViewerView(model: model, rotation: rotation)
                     .opacity(model.isSingleView || model.isFullScreen ? 1 : 0)
                     .allowsHitTesting(model.isSingleView || model.isFullScreen)
             }
@@ -172,7 +181,9 @@ struct ContentView: View {
                 shortcut("Fit photo to window", "⌘0")
                 shortcut("Actual size / fit", "Z")
                 shortcut("Full screen", "⌃⌘F / F")
-                shortcut("Refresh folder", "⌘R")
+                shortcut("Rotate left / right", "⌘L / ⌘R")
+                shortcut("Copy photo / as pathname", "⌘C / ⌥⌘C")
+                shortcut("Refresh folder", "⇧⌘R")
                 shortcut("Show selection in Finder", "⌘⇧F")
                 shortcut("Shortcuts", "?")
             }
@@ -197,6 +208,7 @@ struct ContentView: View {
 
 private struct PhotoGridView: View {
     @ObservedObject var model: BrowserModel
+    let rotation: PhotoRotationController
     @Environment(\.displayScale) private var displayScale
     @State private var selectedOnEntry: URL?
 
@@ -217,6 +229,7 @@ private struct PhotoGridView: View {
                                 model.selectPhoto(photo.url)
                                 model.openSelectedPhoto()
                             }
+                            .contextMenu { PhotoContextMenu(photo: photo, model: model, rotation: rotation) }
                             .id(photo.id)
                         }
                     }

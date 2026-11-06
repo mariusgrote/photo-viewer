@@ -6,6 +6,7 @@ import SwiftUI
 private final class BrowserSession {
     let window: NSWindow
     let model: BrowserModel
+    let rotation = PhotoRotationController()
     var requestedFolder: URL?
     var titleSubscription: AnyCancellable?
 
@@ -77,9 +78,9 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
             window.setFrame(previous.frame, display: false)
             if host == nil { window.cascadeTopLeft(from: previous.frame.origin) }
         }
-        window.contentView = NSHostingView(rootView: ContentView(model: model))
-        window.delegate = self
         let session = BrowserSession(window: window, model: model)
+        window.contentView = NSHostingView(rootView: ContentView(model: model, rotation: session.rotation))
+        window.delegate = self
         session.titleSubscription = model.$folder.sink { [weak window] folder in
             let title = folder?.lastPathComponent ?? "Photo Viewer"
             window?.title = title
@@ -159,6 +160,7 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
                 key: "w", modifiers: [.command])
         fileMenu.addItem(.separator())
         addItem("Open Folder…", to: fileMenu, action: #selector(openFolder), key: "o", modifiers: [.command])
+        addItem("Open With Default App", to: fileMenu, action: #selector(openWithDefaultApp))
         addItem("Show Selected Photo in Finder", to: fileMenu, action: #selector(showSelectedInFinder),
                 key: "f", modifiers: [.command, .shift])
         addItem("Show Current Folder in Finder", to: fileMenu, action: #selector(showFolderInFinder))
@@ -166,6 +168,27 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
         addItem("Remove Current Pinned Folder", to: fileMenu, action: #selector(unpinCurrentFolder))
         fileItem.submenu = fileMenu
         main.addItem(fileItem)
+
+        let editItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        // Cut, Paste and Select All serve the folder filter field; Copy also copies the selected photo.
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        addItem("Copy", to: editMenu, action: #selector(copySelection), key: "c", modifiers: [.command])
+        let copyPath = addItem("Copy as Pathname", to: editMenu, action: #selector(copySelectedPathname),
+                               key: "c", modifiers: [.command, .option])
+        copyPath.isAlternate = true
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+        main.addItem(editItem)
+
+        let imageItem = NSMenuItem()
+        let imageMenu = NSMenu(title: "Image")
+        // Preview's Tools menu uses ⌘L and ⌘R for rotation.
+        addItem("Rotate Left", to: imageMenu, action: #selector(rotateLeft), key: "l", modifiers: [.command])
+        addItem("Rotate Right", to: imageMenu, action: #selector(rotateRight), key: "r", modifiers: [.command])
+        imageItem.submenu = imageMenu
+        main.addItem(imageItem)
 
         let goItem = NSMenuItem()
         let goMenu = NSMenu(title: "Go")
@@ -191,10 +214,19 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
         addItem("Zoom In", to: viewMenu, action: #selector(zoomIn), key: "+", modifiers: [.command])
         addItem("Zoom Out", to: viewMenu, action: #selector(zoomOut), key: "-", modifiers: [.command])
         addItem("Fit Photo to Window", to: viewMenu, action: #selector(resetZoom), key: "0", modifiers: [.command])
-        addItem("Switch Sort Order", to: viewMenu, action: #selector(toggleSortOrder), key: "s")
+        let sortItem = viewMenu.addItem(withTitle: "Sort By", action: nil, keyEquivalent: "")
+        let sortMenu = NSMenu(title: "Sort By")
+        for (index, sort) in PhotoSort.allCases.enumerated() {
+            addItem(sort.title, to: sortMenu, action: #selector(selectSortOrder(_:))).tag = index
+        }
+        sortMenu.addItem(.separator())
+        addItem("Switch Sort Order", to: sortMenu, action: #selector(toggleSortOrder), key: "s")
+        sortItem.submenu = sortMenu
         addItem("Smaller Thumbnails", to: viewMenu, action: #selector(smallerThumbnails))
         addItem("Larger Thumbnails", to: viewMenu, action: #selector(largerThumbnails))
-        addItem("Refresh Folder", to: viewMenu, action: #selector(refreshFolder), key: "r", modifiers: [.command])
+        addItem("Refresh Folder", to: viewMenu, action: #selector(refreshFolder), key: "r",
+                modifiers: [.command, .shift])
+        addItem("Refresh Subfolders", to: viewMenu, action: #selector(refreshSubfolders))
         viewMenu.addItem(.separator())
         addItem("Full Screen", to: viewMenu, action: #selector(toggleFullScreen), key: "f",
                 modifiers: [.control, .command])
@@ -248,7 +280,7 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         guard let activeSession else { return false }
         let model = activeSession.model
-        if model.showShortcuts || model.errorMessage != nil {
+        if model.showShortcuts || model.errorMessage != nil || activeSession.rotation.errorMessage != nil {
             return menuItem.action == #selector(NSApplication.terminate(_:))
                 || menuItem.action == #selector(closeTabOrWindow)
         }
@@ -270,8 +302,21 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
         case #selector(resetZoom):
             return (model.isSingleView || model.isFullScreen)
                 && (model.zoomToActualSize || model.zoomScale > 1)
-        case #selector(showSelectedInFinder), #selector(openSelectedPhoto):
+        case #selector(openWithDefaultApp):
+            menuItem.title = model.selectedPhoto.map { DefaultApp.openTitle(for: $0.url) } ?? "Open With Default App"
             return model.selectedPhoto != nil
+        case #selector(showSelectedInFinder), #selector(openSelectedPhoto), #selector(copySelectedPathname):
+            return model.selectedPhoto != nil
+        case #selector(copySelection):
+            return activeSession.window.firstResponder is NSText || model.selectedPhoto != nil
+        case #selector(rotateLeft), #selector(rotateRight):
+            guard let url = model.selectedURL else { return false }
+            return !activeSession.rotation.isRotating && PhotoRotation.mayBeRotatable(url)
+        case #selector(selectSortOrder(_:)):
+            menuItem.state = PhotoSort.allCases.firstIndex(of: model.sortOrder) == menuItem.tag ? .on : .off
+            return model.folder != nil
+        case #selector(refreshSubfolders):
+            return model.folder.flatMap(model.folderNode) != nil
         case #selector(showFolderInFinder), #selector(refreshFolder), #selector(toggleSortOrder):
             return model.folder != nil
         case #selector(unpinCurrentFolder):
@@ -319,7 +364,6 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
             if key == "f" { searchFolders(); return true }
             if key == "b" { model.showFolderSidebar.toggle(); return true }
             if key == "i" { model.showDetailsSidebar.toggle(); return true }
-            if key == "r", model.folder != nil { model.refresh(); return true }
             return false
         }
         if modifiers == [.command, .shift] {
@@ -421,6 +465,32 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
     @objc private func refreshFolder() { if model.folder != nil { model.refresh() } }
     @objc private func toggleSortOrder() { if model.folder != nil { model.toggleSortOrder() } }
     @objc private func showSelectedInFinder() { _ = showSelectedInFinderIfAvailable() }
+    @objc private func openWithDefaultApp() {
+        if let photo = model.selectedPhoto { NSWorkspace.shared.open(photo.url) }
+    }
+    @objc private func copySelection(_ sender: Any?) {
+        if window.firstResponder is NSText {
+            NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: sender)
+        } else if let photo = model.selectedPhoto {
+            PhotoPasteboard.copyFile(photo.url)
+        }
+    }
+    @objc private func copySelectedPathname() {
+        if let photo = model.selectedPhoto { PhotoPasteboard.copyPathname(photo.url) }
+    }
+    @objc private func rotateLeft() { rotateSelected(.counterclockwise) }
+    @objc private func rotateRight() { rotateSelected(.clockwise) }
+    private func rotateSelected(_ direction: RotationDirection) {
+        guard let session = activeSession, let url = session.model.selectedURL else { return }
+        Task { await session.rotation.rotate(url, direction, in: session.model) }
+    }
+    @objc private func selectSortOrder(_ sender: NSMenuItem) {
+        guard model.folder != nil, PhotoSort.allCases.indices.contains(sender.tag) else { return }
+        model.sortOrder = PhotoSort.allCases[sender.tag]
+    }
+    @objc private func refreshSubfolders() {
+        model.folder.flatMap(model.folderNode)?.refreshFolders()
+    }
     @objc private func showFolderInFinder() {
         if let folder = model.folder { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
     }

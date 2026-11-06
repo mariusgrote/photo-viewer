@@ -7,11 +7,11 @@ final class PhotoRotationController: ObservableObject {
     @Published private(set) var support: (url: URL, status: PhotoRotationSupport)?
     @Published var errorMessage: String?
 
-    private let rotate: @Sendable (URL) throws -> Int
+    private let rotate: @Sendable (URL, RotationDirection) throws -> Int
     private let checkSupport: @Sendable (URL) -> PhotoRotationSupport
     private var supportRevision = 0
 
-    init(rotate: @escaping @Sendable (URL) throws -> Int = { try PhotoRotation.rotateClockwise(at: $0) },
+    init(rotate: @escaping @Sendable (URL, RotationDirection) throws -> Int = { try PhotoRotation.rotate(at: $0, $1) },
          checkSupport: @escaping @Sendable (URL) -> PhotoRotationSupport = { PhotoRotation.support(at: $0) }) {
         self.rotate = rotate
         self.checkSupport = checkSupport
@@ -42,14 +42,14 @@ final class PhotoRotationController: ObservableObject {
         if revision == supportRevision { support = (url, status) }
     }
 
-    /// Rotates `url` 90° clockwise. The model may move to another photo or folder meanwhile;
+    /// Rotates `url` 90° in `direction`. The model may move to another photo or folder meanwhile;
     /// only views and caches that still show this file are refreshed.
-    func rotateClockwise(_ url: URL, in model: BrowserModel) async {
+    func rotate(_ url: URL, _ direction: RotationDirection, in model: BrowserModel) async {
         guard !isRotating else { return }
         rotatingURL = url
         let rotate = rotate
         let (result, signature) = await Task.detached(priority: .userInitiated) {
-            (Result { try rotate(url) }, FileSignature.read(url))
+            (Result { try rotate(url, direction) }, FileSignature.read(url))
         }.value
         rotatingURL = nil
         model.imagePipeline.invalidate(url, keeping: signature)

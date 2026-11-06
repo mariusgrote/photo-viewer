@@ -38,12 +38,34 @@ final class PhotoRotationTests: XCTestCase {
         for orientation in 1...8 {
             let url = try writeJPEG("o\(orientation).jpg", properties: [kCGImagePropertyOrientation: orientation])
             let before = try renderedQuadrants(url)
-            XCTAssertEqual(try PhotoRotation.rotateClockwise(at: url), ExifOrientation.rotatedClockwise(orientation))
+            XCTAssertEqual(try PhotoRotation.rotate(at: url), ExifOrientation.rotatedClockwise(orientation))
             let after = try renderedQuadrants(url)
             XCTAssertEqual(after.size, CGSize(width: before.size.height, height: before.size.width), "o\(orientation)")
             // Turning clockwise moves bottom-left to top-left, top-left to top-right, and so on.
             XCTAssertEqual(after.colors, [before.colors[2], before.colors[0], before.colors[3], before.colors[1]],
                            "o\(orientation)")
+        }
+    }
+
+    func testCounterclockwiseRotationUndoesClockwiseForAllEightOrientations() {
+        for orientation in 1...8 {
+            let left = ExifOrientation.rotated(orientation, .counterclockwise)
+            XCTAssertEqual(left.flatMap(ExifOrientation.rotatedClockwise), orientation, "from \(orientation)")
+        }
+        XCTAssertNil(ExifOrientation.rotated(9, .counterclockwise))
+    }
+
+    func testRotatedFileRendersAsPreviousRenderingTurnedCounterclockwise() throws {
+        for orientation in 1...8 {
+            let url = try writeJPEG("l\(orientation).jpg", properties: [kCGImagePropertyOrientation: orientation])
+            let before = try renderedQuadrants(url)
+            XCTAssertEqual(try PhotoRotation.rotate(at: url, .counterclockwise),
+                           ExifOrientation.rotated(orientation, .counterclockwise))
+            let after = try renderedQuadrants(url)
+            XCTAssertEqual(after.size, CGSize(width: before.size.height, height: before.size.width), "l\(orientation)")
+            // Turning counterclockwise moves top-right to top-left, bottom-right to top-right, and so on.
+            XCTAssertEqual(after.colors, [before.colors[1], before.colors[3], before.colors[0], before.colors[2]],
+                           "l\(orientation)")
         }
     }
 
@@ -63,7 +85,7 @@ final class PhotoRotationTests: XCTestCase {
         let original = try Data(contentsOf: url)
         let originalProperties = try properties(url)
 
-        XCTAssertEqual(try PhotoRotation.rotateClockwise(at: url), 3)
+        XCTAssertEqual(try PhotoRotation.rotate(at: url), 3)
 
         let rotated = try Data(contentsOf: url)
         XCTAssertEqual(JPEGSegments.parse(rotated)?.preserved, JPEGSegments.parse(original)?.preserved)
@@ -94,7 +116,7 @@ final class PhotoRotationTests: XCTestCase {
             kCGImagePropertyExifDictionary: [kCGImagePropertyExifDateTimeOriginal: "2019:01:01 00:00:00"]
         ], colorSpace: CGColorSpace.sRGB)
         let original = try Data(contentsOf: url)
-        XCTAssertEqual(try PhotoRotation.rotateClockwise(at: url), 6)
+        XCTAssertEqual(try PhotoRotation.rotate(at: url), 6)
         let rotated = try Data(contentsOf: url)
         XCTAssertEqual(JPEGSegments.parse(rotated)?.preserved, JPEGSegments.parse(original)?.preserved)
         let rotatedProperties = try properties(url)
@@ -109,7 +131,7 @@ final class PhotoRotationTests: XCTestCase {
         if case .supported = PhotoRotation.support(at: url) {
             XCTFail("A known unsupported wide-gamut JPEG must disable Rotate")
         }
-        XCTAssertThrowsError(try PhotoRotation.rotateClockwise(at: url)) {
+        XCTAssertThrowsError(try PhotoRotation.rotate(at: url)) {
             guard case .verificationFailed = $0 as? PhotoRotationError else { return XCTFail("\($0)") }
         }
         XCTAssertEqual(try Data(contentsOf: url), before)
@@ -122,7 +144,7 @@ final class PhotoRotationTests: XCTestCase {
         ])
         let original = try Data(contentsOf: url)
         XCTAssertGreaterThan(JPEGSegments.parse(original)?.preserved.filter { $0.starts(with: [0xFF, 0xDA]) }.count ?? 0, 1)
-        XCTAssertEqual(try PhotoRotation.rotateClockwise(at: url), 7)
+        XCTAssertEqual(try PhotoRotation.rotate(at: url), 7)
         XCTAssertEqual(JPEGSegments.parse(try Data(contentsOf: url))?.preserved, JPEGSegments.parse(original)?.preserved)
     }
 
@@ -149,7 +171,7 @@ final class PhotoRotationTests: XCTestCase {
         let trailing = try XCTUnwrap(JPEGSegments.parse(original)?.preserved.last)
         XCTAssertGreaterThan(trailing.count, 2, "fixture should carry data after EOI")
 
-        XCTAssertEqual(try PhotoRotation.rotateClockwise(at: url), 6)
+        XCTAssertEqual(try PhotoRotation.rotate(at: url), 6)
 
         XCTAssertEqual(JPEGSegments.parse(try Data(contentsOf: url))?.preserved, JPEGSegments.parse(original)?.preserved)
         let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
@@ -205,7 +227,7 @@ final class PhotoRotationTests: XCTestCase {
             if url != truncated, case .supported = PhotoRotation.support(at: url) {
                 XCTFail("\(url.lastPathComponent) should be unsupported")
             }
-            XCTAssertThrowsError(try PhotoRotation.rotateClockwise(at: url), url.lastPathComponent)
+            XCTAssertThrowsError(try PhotoRotation.rotate(at: url), url.lastPathComponent)
             XCTAssertEqual(try Data(contentsOf: url), before, url.lastPathComponent)
         }
         XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: folder.path).contains { $0.hasPrefix(".") })
@@ -214,7 +236,7 @@ final class PhotoRotationTests: XCTestCase {
     func testExternalChangeDuringRotationKeepsTheExternalVersion() throws {
         let url = try writeJPEG("busy.jpg", properties: [kCGImagePropertyOrientation: 1])
         let external = try Data(contentsOf: try writeJPEG("other.jpg", properties: [kCGImagePropertyOrientation: 3]))
-        XCTAssertThrowsError(try PhotoRotation.rotateClockwise(at: url) {
+        XCTAssertThrowsError(try PhotoRotation.rotate(at: url) {
             try? external.write(to: url)
         }) { XCTAssertEqual($0 as? PhotoRotationError, .changedDuringRotation) }
         XCTAssertEqual(try Data(contentsOf: url), external)
@@ -225,7 +247,7 @@ final class PhotoRotationTests: XCTestCase {
         let url = try writeJPEG("locked.jpg", properties: [kCGImagePropertyOrientation: 1])
         let before = try Data(contentsOf: url)
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
-        XCTAssertThrowsError(try PhotoRotation.rotateClockwise(at: url)) {
+        XCTAssertThrowsError(try PhotoRotation.rotate(at: url)) {
             guard case .writeFailed = $0 as? PhotoRotationError else { return XCTFail("\($0)") }
         }
         XCTAssertEqual(try Data(contentsOf: url), before)
@@ -236,13 +258,13 @@ final class PhotoRotationTests: XCTestCase {
     @MainActor
     func testControllerReportsFailureWithoutRefreshing() async throws {
         let model = BrowserModel(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)), restoreOnLaunch: false)
-        let controller = PhotoRotationController(rotate: { _ in throw PhotoRotationError.changedDuringRotation },
+        let controller = PhotoRotationController(rotate: { _, _ in throw PhotoRotationError.changedDuringRotation },
                                                  checkSupport: { _ in .supported })
         let url = folder.appendingPathComponent("a.jpg")
         await controller.evaluate(url)
         XCTAssertTrue(controller.canRotate(url))
         let revision = model.imageRevision
-        await controller.rotateClockwise(url, in: model)
+        await controller.rotate(url, .clockwise, in: model)
         XCTAssertFalse(controller.isRotating)
         XCTAssertEqual(model.imageRevision, revision)
         XCTAssertTrue(controller.errorMessage?.contains("a.jpg") == true)
@@ -262,7 +284,7 @@ final class PhotoRotationTests: XCTestCase {
         await controller.evaluate(url)
         XCTAssertEqual(controller.status(for: url), .supported)
         let revision = model.imageRevision
-        await controller.rotateClockwise(url, in: model)
+        await controller.rotate(url, .clockwise, in: model)
 
         XCTAssertNil(controller.errorMessage)
         XCTAssertEqual(model.imageRevision, revision + 1)

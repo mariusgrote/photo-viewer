@@ -53,8 +53,9 @@ final class ImagePipeline {
         }
     }
 
-    /// Decodes are CPU- and memory-heavy; leave some cores for the interface.
-    nonisolated static let defaultDecodeLimit = min(6, max(2, ProcessInfo.processInfo.activeProcessorCount - 2))
+    /// On machines with many cores, leaves two for the interface. Never below 4: decodes also wait
+    /// on the disk, and 4 at once was measurably faster than 2 on a 3-core CI runner.
+    nonisolated static let defaultDecodeLimit = min(6, max(4, ProcessInfo.processInfo.activeProcessorCount - 2))
 
     static let shared = ImagePipeline()
     private let limiter: DecodeLimiter

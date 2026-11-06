@@ -1,26 +1,36 @@
 import AppKit
 import ImageIO
 
-/// Limits concurrent decodes. The newest request runs first: after a fast scroll, the photos on
-/// screen were requested last, and earlier requests are usually for cells already gone.
+/// Limits concurrent decodes. Higher-priority requests run first, so a prefetch never delays the
+/// photo on screen. Among equal priorities the newest runs first: after a fast scroll, the photos
+/// on screen were requested last, and earlier requests are usually for cells already gone.
 private actor DecodeLimiter {
+    private struct Waiter {
+        let priority: UInt8
+        let continuation: CheckedContinuation<Void, Never>
+    }
+
     private let limit: Int
     private var active = 0
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var waiters: [Waiter] = []
 
     init(limit: Int) { self.limit = limit }
 
-    func acquire() async {
+    func acquire(priority: TaskPriority) async {
         if active < limit {
             active += 1
             return
         }
-        await withCheckedContinuation { waiters.append($0) }
+        await withCheckedContinuation { waiters.append(Waiter(priority: priority.rawValue, continuation: $0)) }
     }
 
     func release() {
-        if waiters.isEmpty { active -= 1 }
-        else { waiters.removeLast().resume() }
+        guard let highest = waiters.map(\.priority).max() else {
+            active -= 1
+            return
+        }
+        let index = waiters.lastIndex { $0.priority == highest }!
+        waiters.remove(at: index).continuation.resume()
     }
 }
 
@@ -136,7 +146,7 @@ final class ImagePipeline {
             let decoder = decoder
             let limiter = limiter
             pending = PendingDecode(id: nextDecodeID, path: url.path, task: Task.detached(priority: priority) {
-                await limiter.acquire()
+                await limiter.acquire(priority: priority)
                 let image = Task.isCancelled ? nil : decoder(url, maxPixel)
                 await limiter.release()
                 return image

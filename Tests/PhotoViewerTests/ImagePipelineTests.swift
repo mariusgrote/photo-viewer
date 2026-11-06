@@ -110,6 +110,27 @@ final class ImagePipelineTests: XCTestCase {
         XCTAssertEqual(order.names, ["busy.jpg", "newer.jpg", "older.jpg"])
     }
 
+    func testPhotoOnScreenDecodesBeforeNewerPrefetches() async throws {
+        let order = DecodeOrder()
+        let gate = DispatchSemaphore(value: 0)
+        let pipeline = ImagePipeline(decodeLimit: 1) { url, _ in
+            if url.lastPathComponent == "busy.jpg" { gate.wait() }
+            return order.record(url)
+        }
+        let busy = Task { await pipeline.image(at: Self.url("busy.jpg"), signature: nil, maxPixel: 64) }
+        try await Task.sleep(for: .milliseconds(50))
+        let shown = Task { await pipeline.image(at: Self.url("shown.jpg"), signature: nil, maxPixel: 64) }
+        try await Task.sleep(for: .milliseconds(50))
+        let prefetched = Task {
+            await pipeline.image(at: Self.url("next.jpg"), signature: nil, maxPixel: 64, priority: .utility)
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        gate.signal()
+        _ = await (busy.value, shown.value, prefetched.value)
+
+        XCTAssertEqual(order.names, ["busy.jpg", "shown.jpg", "next.jpg"])
+    }
+
     func testRequestJoiningAnAbandonedDecodeStillGetsTheImage() async throws {
         let decoder = RecordingDecoder()
         let pipeline = ImagePipeline(decodeLimit: 1, decoder: decoder.decode)

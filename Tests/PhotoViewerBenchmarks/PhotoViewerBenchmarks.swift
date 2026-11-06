@@ -48,6 +48,33 @@ final class DecodeBenchmarks: BenchmarkCase {
         }
     }
 
+    /// Opens a photo while grid thumbnails are still decoding and its neighbours are prefetched
+    /// right after it, then times the photo on screen. Prefetches must not run before it.
+    func testPhotoViewDecodeWhileBusy() async throws {
+        let photos = try BenchmarkFixtures.photos(in: BenchmarkFixtures.largeFolder())
+        let shown = photos[0]
+        let neighbours = Array(photos[1...8])
+        let thumbnails = Array(photos[9...40])
+        try await benchmark("decode.photoView.whileBusy", iterations: 5) {
+            let pipeline = ImagePipeline()
+            let grid = thumbnails.map { photo in
+                Task { _ = await pipeline.image(for: photo, maxPixel: 384) }
+            }
+            try await Task.sleep(for: .milliseconds(10))
+            let duration = await measure {
+                async let image = pipeline.image(for: shown, maxPixel: 3072)
+                try? await Task.sleep(for: .milliseconds(5))
+                let prefetches = neighbours.map { photo in
+                    Task { _ = await pipeline.image(for: photo, maxPixel: 3072, priority: .utility) }
+                }
+                _ = await image
+                prefetches.forEach { $0.cancel() }
+            }
+            for task in grid { await task.value }
+            return duration
+        }
+    }
+
     /// Decodes the photo view image at a full-screen size.
     func testPhotoViewDecode() async throws {
         let photo = try XCTUnwrap(try BenchmarkFixtures.photos(in: BenchmarkFixtures.largeFolder()).first)

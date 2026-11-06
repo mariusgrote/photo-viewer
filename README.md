@@ -25,3 +25,7 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test
 The app is not sandboxed or notarized, so macOS may ask for access to the folders you open.
 
 See [product decisions](docs/decisions.md), [domain language](CONTEXT.md), and [why native Swift](docs/adr/0001-native-macos-swift.md).
+
+## License
+
+[MIT](LICENSE)

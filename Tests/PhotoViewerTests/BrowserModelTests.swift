@@ -28,6 +28,27 @@ final class BrowserModelTests: XCTestCase {
         XCTAssertEqual(model.zoomScale, 1)
     }
 
+    func testSelectionFollowsReplacedPhotoList() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let model = BrowserModel(defaults: defaults)
+        let urls = (0..<4).map { URL(fileURLWithPath: "/tmp/photo-\($0).jpg") }
+        model.photos = urls.map { Photo(url: $0, modifiedAt: nil, capturedAt: nil) }
+        model.selectPhoto(urls[2])
+        XCTAssertEqual(model.selectedIndex, 2)
+        XCTAssertEqual(model.selectedPhoto?.url, urls[2])
+
+        model.photos = urls.reversed().map { Photo(url: $0, modifiedAt: nil, capturedAt: nil) }
+        XCTAssertEqual(model.selectedIndex, 1)
+        XCTAssertEqual(model.selectedPhoto?.url, urls[2])
+
+        model.selectPhoto(URL(fileURLWithPath: "/tmp/elsewhere.jpg"))
+        XCTAssertEqual(model.selectedURL, urls[2])
+
+        model.photos = Array(model.photos.prefix(1))
+        XCTAssertNil(model.selectedPhoto)
+        XCTAssertEqual(model.selectedIndex, 0)
+    }
+
     func testOpeningFoldersPinsAllAndSelectsFirst() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let first = root.appendingPathComponent("first")

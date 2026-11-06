@@ -49,7 +49,11 @@ final class BrowserModel: ObservableObject {
     }
     let folderTree = FolderTreeObserver()
     @Published var folder: URL?
-    @Published var photos: [Photo] = []
+    @Published var photos: [Photo] = [] {
+        didSet {
+            photoIndex = Dictionary(photos.enumerated().map { ($1.url, $0) }, uniquingKeysWith: { first, _ in first })
+        }
+    }
     @Published var selectedURL: URL?
     @Published var selectedCaptureDate: Date?
     @Published var isSingleView = false
@@ -89,8 +93,11 @@ final class BrowserModel: ObservableObject {
     private var wrapRevision = 0
     var onPinnedFoldersChanged: (([URL]) -> Void)?
 
-    var selectedPhoto: Photo? { photos.first { $0.url == selectedURL } }
-    var selectedIndex: Int { photos.firstIndex { $0.url == selectedURL } ?? 0 }
+    /// Each photo's position in `photos`, so selection lookups stay fast in large folders.
+    private var photoIndex: [URL: Int] = [:]
+
+    var selectedPhoto: Photo? { selectedURL.flatMap { photoIndex[$0] }.map { photos[$0] } }
+    var selectedIndex: Int { selectedURL.flatMap { photoIndex[$0] } ?? 0 }
     var selectedDisplayDate: Date? { selectedCaptureDate ?? selectedPhoto?.modifiedAt }
 
     init(defaults: UserDefaults = .standard, restoreOnLaunch: Bool = true,
@@ -255,7 +262,7 @@ final class BrowserModel: ObservableObject {
                     self.selectedURL = photos.first { $0.url.path == path }?.url ?? photos.first?.url
                     self.isSingleView = self.defaults.bool(forKey: "lastSingleView") && !photos.isEmpty
                 } else {
-                    self.selectedURL = photos.first { $0.url == previous }?.url ?? photos.first?.url
+                    self.selectedURL = previous.flatMap { self.photoIndex[$0] }.map { photos[$0].url } ?? photos.first?.url
                 }
                 if photos.isEmpty { self.isSingleView = false }
                 if self.selectedURL != previous { self.resetZoom() }
@@ -271,7 +278,7 @@ final class BrowserModel: ObservableObject {
     }
 
     func selectPhoto(_ url: URL) {
-        guard photos.contains(where: { $0.url == url }) else { return }
+        guard photoIndex[url] != nil else { return }
         if selectedURL != url { resetZoom() }
         selectedURL = url
         loadSelectedCaptureDate()

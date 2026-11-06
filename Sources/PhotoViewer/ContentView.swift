@@ -133,7 +133,15 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ZStack {
-                PhotoGridView(model: model, rotation: rotation)
+                // Behind the photo view the grid keeps its last state, so moving through photos
+                // does not update thousands of hidden cells.
+                let showsGrid = !model.isSingleView && !model.isFullScreen
+                PhotoGridView(model: model, rotation: rotation, photos: model.photos,
+                              selectedURL: showsGrid ? model.selectedURL : nil,
+                              thumbnailSize: model.thumbnailSize, imageRevision: model.imageRevision,
+                              keyboardSelectionRevision: model.keyboardSelectionRevision,
+                              isSingleView: model.isSingleView)
+                    .equatable()
                     .opacity(model.isSingleView || model.isFullScreen ? 0 : 1)
                     .allowsHitTesting(!model.isSingleView && !model.isFullScreen)
                 PhotoViewerView(model: model, rotation: rotation)
@@ -206,29 +214,46 @@ struct ContentView: View {
     }
 }
 
-private struct PhotoGridView: View {
-    @ObservedObject var model: BrowserModel
+/// Takes the model's values it shows as properties instead of observing the model, so changes
+/// it does not show, such as zoom, leave the grid alone. `model` is only used for actions.
+private struct PhotoGridView: View, Equatable {
+    let model: BrowserModel
     let rotation: PhotoRotationController
+    let photos: [Photo]
+    let selectedURL: URL?
+    let thumbnailSize: Double
+    let imageRevision: Int
+    let keyboardSelectionRevision: Int
+    let isSingleView: Bool
     @Environment(\.displayScale) private var displayScale
     @State private var selectedOnEntry: URL?
 
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.model === rhs.model && lhs.rotation === rhs.rotation && lhs.photos == rhs.photos
+            && lhs.selectedURL == rhs.selectedURL && lhs.thumbnailSize == rhs.thumbnailSize
+            && lhs.imageRevision == rhs.imageRevision
+            && lhs.keyboardSelectionRevision == rhs.keyboardSelectionRevision
+            && lhs.isSingleView == rhs.isSingleView
+    }
+
     var body: some View {
         GeometryReader { geometry in
-            let layout = PhotoGridLayout(width: geometry.size.width, targetSize: model.thumbnailSize)
+            let layout = PhotoGridLayout(width: geometry.size.width, targetSize: thumbnailSize)
             let count = layout.columns
             let pixelSize = layout.pixelSize(displayScale: displayScale)
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: PhotoGridLayout.spacing), count: count), spacing: 16) {
-                        ForEach(model.photos) { photo in
-                            ThumbnailCell(photo: photo, selected: model.selectedURL == photo.url,
-                                          pixelSize: pixelSize, imageRevision: model.imageRevision,
+                        ForEach(photos) { photo in
+                            ThumbnailCell(photo: photo, selected: selectedURL == photo.url,
+                                          pixelSize: pixelSize, imageRevision: imageRevision,
                                           pipeline: model.imagePipeline) {
                                 model.selectPhoto(photo.url)
                             } onOpen: {
                                 model.selectPhoto(photo.url)
                                 model.openSelectedPhoto()
                             }
+                            .equatable()
                             .contextMenu { PhotoContextMenu(photo: photo, model: model, rotation: rotation) }
                             .id(photo.id)
                         }
@@ -241,12 +266,12 @@ private struct PhotoGridView: View {
                 }
                 .onChange(of: count) { _, value in model.gridColumns = value }
                 .onChange(of: pixelSize) { _, value in model.gridThumbnailPixelSize = value }
-                .onChange(of: model.keyboardSelectionRevision) { _, _ in
-                    if !model.isSingleView, let url = model.selectedURL {
+                .onChange(of: keyboardSelectionRevision) { _, _ in
+                    if !isSingleView, let url = model.selectedURL {
                         withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(url, anchor: .center) }
                     }
                 }
-                .onChange(of: model.isSingleView) { _, isSingle in
+                .onChange(of: isSingleView) { _, isSingle in
                     if isSingle {
                         selectedOnEntry = model.selectedURL
                     } else if selectedOnEntry != model.selectedURL, let url = model.selectedURL {
@@ -258,7 +283,8 @@ private struct PhotoGridView: View {
     }
 }
 
-private struct ThumbnailCell: View {
+/// Equal cells skip their body, so a selection change re-renders two cells, not every visible one.
+private struct ThumbnailCell: View, Equatable {
     let photo: Photo
     let selected: Bool
     let pixelSize: Int
@@ -267,6 +293,11 @@ private struct ThumbnailCell: View {
     let onSelect: () -> Void
     let onOpen: () -> Void
     @State private var image: NSImage?
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.photo == rhs.photo && lhs.selected == rhs.selected && lhs.pixelSize == rhs.pixelSize
+            && lhs.imageRevision == rhs.imageRevision && lhs.pipeline === rhs.pipeline
+    }
 
     var body: some View {
         let displayedImage = image ?? pipeline.cachedImage(for: photo, maxPixel: pixelSize)

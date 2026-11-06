@@ -49,6 +49,30 @@ final class BrowserModelTests: XCTestCase {
         XCTAssertEqual(model.selectedIndex, 0)
     }
 
+    func testGridSelectionFollowsSelectionOnlyWhileGridIsShown() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let model = BrowserModel(defaults: defaults)
+        let urls = (0..<4).map { URL(fileURLWithPath: "/tmp/photo-\($0).jpg") }
+        model.photos = urls.map { Photo(url: $0, modifiedAt: nil, capturedAt: nil) }
+        model.selectPhoto(urls[0])
+        XCTAssertEqual(model.gridSelection.url, urls[0])
+
+        model.moveGridSelection(1)
+        XCTAssertEqual(model.gridSelection.url, urls[1])
+        XCTAssertEqual(model.gridSelection.scrollRequest, 1)
+
+        // Behind the photo view the grid shows no selection, so stepping through photos leaves it alone.
+        model.isSingleView = true
+        XCTAssertNil(model.gridSelection.url)
+        model.selectPhoto(urls[3])
+        XCTAssertNil(model.gridSelection.url)
+        model.isSingleView = false
+        XCTAssertEqual(model.gridSelection.url, urls[3])
+
+        model.isFullScreen = true
+        XCTAssertNil(model.gridSelection.url)
+    }
+
     func testOpeningFoldersPinsAllAndSelectsFirst() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let first = root.appendingPathComponent("first")

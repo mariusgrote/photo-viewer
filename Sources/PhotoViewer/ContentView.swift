@@ -133,20 +133,17 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ZStack {
-                // Behind the photo view the grid keeps its last state, so moving through photos
-                // does not update thousands of hidden cells.
-                let showsGrid = !model.isSingleView && !model.isFullScreen
                 PhotoGridView(model: model, rotation: rotation, photos: model.photos,
-                              selectedURL: showsGrid ? model.selectedURL : nil,
                               thumbnailSize: model.thumbnailSize, imageRevision: model.imageRevision,
-                              keyboardSelectionRevision: model.keyboardSelectionRevision,
                               isSingleView: model.isSingleView)
                     .equatable()
                     .opacity(model.isSingleView || model.isFullScreen ? 0 : 1)
                     .allowsHitTesting(!model.isSingleView && !model.isFullScreen)
-                PhotoViewerView(model: model, rotation: rotation)
-                    .opacity(model.isSingleView || model.isFullScreen ? 1 : 0)
-                    .allowsHitTesting(model.isSingleView || model.isFullScreen)
+                // Only while shown: hidden behind the grid, it still re-ran on every model change
+                // and cost about a third of each arrow key there.
+                if model.isSingleView || model.isFullScreen {
+                    PhotoViewerView(model: model, rotation: rotation)
+                }
             }
         }
     }
@@ -215,24 +212,22 @@ struct ContentView: View {
 }
 
 /// Takes the model's values it shows as properties instead of observing the model, so changes
-/// it does not show, such as zoom, leave the grid alone. `model` is only used for actions.
+/// it does not show, such as zoom, leave the grid alone. `model` is only used for actions. The
+/// selection is not a property: cells read `GridSelection` themselves, so moving the selection
+/// doesn't re-run this body, which compares every photo's id in the `ForEach`.
 private struct PhotoGridView: View, Equatable {
     let model: BrowserModel
     let rotation: PhotoRotationController
     let photos: [Photo]
-    let selectedURL: URL?
     let thumbnailSize: Double
     let imageRevision: Int
-    let keyboardSelectionRevision: Int
     let isSingleView: Bool
     @Environment(\.displayScale) private var displayScale
     @State private var selectedOnEntry: URL?
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.model === rhs.model && lhs.rotation === rhs.rotation && lhs.photos == rhs.photos
-            && lhs.selectedURL == rhs.selectedURL && lhs.thumbnailSize == rhs.thumbnailSize
-            && lhs.imageRevision == rhs.imageRevision
-            && lhs.keyboardSelectionRevision == rhs.keyboardSelectionRevision
+            && lhs.thumbnailSize == rhs.thumbnailSize && lhs.imageRevision == rhs.imageRevision
             && lhs.isSingleView == rhs.isSingleView
     }
 
@@ -245,7 +240,7 @@ private struct PhotoGridView: View, Equatable {
                 ScrollView {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: PhotoGridLayout.spacing), count: count), spacing: 16) {
                         ForEach(photos) { photo in
-                            ThumbnailCell(photo: photo, selected: selectedURL == photo.url,
+                            ThumbnailCell(photo: photo, selection: model.gridSelection,
                                           pixelSize: pixelSize, imageRevision: imageRevision,
                                           pipeline: model.imagePipeline) {
                                 model.selectPhoto(photo.url)
@@ -260,17 +255,13 @@ private struct PhotoGridView: View, Equatable {
                     }
                     .padding(PhotoGridLayout.padding)
                 }
+                .background { ScrollToKeyboardSelection(selection: model.gridSelection, proxy: proxy) }
                 .onAppear {
                     model.gridColumns = count
                     model.gridThumbnailPixelSize = pixelSize
                 }
                 .onChange(of: count) { _, value in model.gridColumns = value }
                 .onChange(of: pixelSize) { _, value in model.gridThumbnailPixelSize = value }
-                .onChange(of: keyboardSelectionRevision) { _, _ in
-                    if !isSingleView, let url = model.selectedURL {
-                        withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(url, anchor: .center) }
-                    }
-                }
                 .onChange(of: isSingleView) { _, isSingle in
                     if isSingle {
                         selectedOnEntry = model.selectedURL
@@ -283,10 +274,40 @@ private struct PhotoGridView: View, Equatable {
     }
 }
 
-/// Equal cells skip their body, so a selection change re-renders two cells, not every visible one.
+/// Scrolls the grid to a selection the keyboard moved. A separate view, so reading the request
+/// re-runs only this body.
+private struct ScrollToKeyboardSelection: View {
+    let selection: GridSelection
+    let proxy: ScrollViewProxy
+
+    var body: some View {
+        Color.clear.onChange(of: selection.scrollRequest) { _, _ in
+            if let url = selection.url {
+                withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(url, anchor: .center) }
+            }
+        }
+    }
+}
+
+/// Highlights a selected cell. A modifier, so a selection change re-runs only this body in the
+/// visible cells, not the cells' contents.
+private struct SelectionHighlight: ViewModifier {
+    let url: URL
+    let selection: GridSelection
+
+    func body(content: Content) -> some View {
+        let selected = selection.url == url
+        content
+            .background(selected ? Color.accentColor.opacity(0.2) : .clear,
+                        in: RoundedRectangle(cornerRadius: 7))
+            .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+}
+
+/// Equal cells skip their body; the selection highlight updates on its own.
 private struct ThumbnailCell: View, Equatable {
     let photo: Photo
-    let selected: Bool
+    let selection: GridSelection
     let pixelSize: Int
     let imageRevision: Int
     let pipeline: ImagePipeline
@@ -295,7 +316,7 @@ private struct ThumbnailCell: View, Equatable {
     @State private var image: NSImage?
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.photo == rhs.photo && lhs.selected == rhs.selected && lhs.pixelSize == rhs.pixelSize
+        lhs.photo == rhs.photo && lhs.selection === rhs.selection && lhs.pixelSize == rhs.pixelSize
             && lhs.imageRevision == rhs.imageRevision && lhs.pipeline === rhs.pipeline
     }
 
@@ -318,8 +339,6 @@ private struct ThumbnailCell: View, Equatable {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(PhotoGridLayout.cellPadding)
-        .background(selected ? Color.accentColor.opacity(0.2) : .clear,
-                    in: RoundedRectangle(cornerRadius: 7))
         .contentShape(Rectangle())
         .onTapGesture(count: 2, perform: onOpen)
         .onTapGesture(count: 1, perform: onSelect)
@@ -330,6 +349,6 @@ private struct ThumbnailCell: View, Equatable {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(photo.name)
-        .accessibilityAddTraits(selected ? [.isSelected] : [])
+        .modifier(SelectionHighlight(url: photo.url, selection: selection))
     }
 }

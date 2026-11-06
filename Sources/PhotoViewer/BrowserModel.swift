@@ -318,6 +318,9 @@ final class BrowserModel: ObservableObject {
 
     /// The direction of the last step through photos, so the photo view decodes ahead that way.
     private(set) var stepDirection = 1
+    /// Whether the last step came soon after the one before, as when an arrow key is held.
+    private(set) var isSteppingQuickly = false
+    private var lastStep: ContinuousClock.Instant?
 
     /// Decodes the photo selected in the grid at the photo view's size, so opening it shows it at
     /// once. Waits until the selection rests, so arrowing through the grid doesn't decode every
@@ -361,6 +364,9 @@ final class BrowserModel: ObservableObject {
     func advance(_ direction: Int) {
         guard let next = PhotoCatalog.nextIndex(current: selectedIndex, count: photos.count, direction: direction) else { return }
         stepDirection = direction < 0 ? -1 : 1
+        let now = ContinuousClock.now
+        isSteppingQuickly = lastStep.map { now - $0 < .milliseconds(300) } ?? false
+        lastStep = now
         selectPhoto(photos[next.index].url)
         if next.wrapped {
             wrapRevision += 1

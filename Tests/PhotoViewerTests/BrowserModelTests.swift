@@ -94,6 +94,25 @@ final class BrowserModelTests: XCTestCase {
         XCTAssertNotNil(pipeline.cachedImage(for: model.photos[2], size: photoViewSize))
     }
 
+    func testHeldArrowKeyCountsAsSteppingQuickly() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let model = BrowserModel(defaults: defaults)
+        let urls = (0..<4).map { URL(fileURLWithPath: "/tmp/step-\($0).jpg") }
+        model.photos = urls.map { Photo(url: $0, modifiedAt: nil, capturedAt: nil) }
+        model.selectPhoto(urls[0])
+
+        model.advance(1)
+        XCTAssertFalse(model.isSteppingQuickly)
+        model.advance(1)
+        XCTAssertTrue(model.isSteppingQuickly)
+        XCTAssertEqual(model.stepDirection, 1)
+
+        try await Task.sleep(for: .milliseconds(350))
+        model.advance(-1)
+        XCTAssertFalse(model.isSteppingQuickly)
+        XCTAssertEqual(model.stepDirection, -1)
+    }
+
     func testOpeningFoldersPinsAllAndSelectsFirst() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let first = root.appendingPathComponent("first")

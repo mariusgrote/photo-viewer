@@ -260,7 +260,9 @@ final class PhotoViewBenchmarks: BenchmarkCase {
             defer { window.close() }
             index = (index + 5) % (model.photos.count - 1)
             model.moveGridSelection(index)
-            try await settle(milliseconds: 400)
+            // Long enough to decode the photo in the background on a slow machine, so this
+            // times opening rather than a race with that decode.
+            try await settle(milliseconds: 700)
             return try await measure {
                 model.openSelectedPhoto()
                 try await waitUntilSharp(model, window)
@@ -314,6 +316,33 @@ final class PhotoViewBenchmarks: BenchmarkCase {
         }
     }
 
+    /// Holds the right arrow key from a photo the grid never showed, so neither it nor the next
+    /// photos have a thumbnail yet. Times how long the photo view showed nothing at all.
+    func testBlankWhileHoldingArrowKey() async throws {
+        let folder = try BenchmarkFixtures.cameraFolder()
+        try await benchmark("ui.photoView.blankWhileHoldingArrowKey", iterations: 3) {
+            let (model, window) = try await makeWindow(showing: folder)
+            defer { window.close() }
+            model.selectPhoto(model.photos[30].url)
+            model.openSelectedPhoto()
+            try await waitUntilSharp(model, window)
+            var blank = Duration.zero
+            for _ in 0..<16 {
+                let start = ContinuousClock.now
+                model.advance(1)
+                var last = start
+                while ContinuousClock.now < start + .milliseconds(85) {
+                    drainMainRunLoop()
+                    let now = ContinuousClock.now
+                    if canvas(in: window.contentView)?.shownPhoto == nil { blank += now - last }
+                    last = now
+                    try await Task.sleep(for: .milliseconds(1))
+                }
+            }
+            return blank
+        }
+    }
+
     private func makeWindow(showing folder: URL) async throws -> (BrowserModel, NSWindow) {
         let model = BrowserModel(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)),
                                  restoreOnLaunch: false, imagePipeline: ImagePipeline())
@@ -325,8 +354,9 @@ final class PhotoViewBenchmarks: BenchmarkCase {
         try await waitUntil { !model.photos.isEmpty && !model.isLoading }
         window.layoutIfNeeded()
         drainMainRunLoop()
-        // Let the visible grid thumbnails load, as they would before anyone opens a photo.
-        let visible = model.photos.prefix(12)
+        // Let the grid's thumbnails load, as they would before anyone opens a photo. The grid
+        // shows about 24 at this window size and loads a few rows beyond.
+        let visible = model.photos.prefix(24)
         try await waitUntil {
             self.drainMainRunLoop()
             return visible.allSatisfy { model.imagePipeline.cachedImage(for: $0, maxPixel: model.gridThumbnailPixelSize) != nil }

@@ -203,7 +203,14 @@ final class ImagePipeline {
     }
 
     func prefetch(_ photos: [Photo], size: DecodeSize, priority: TaskPriority = .medium) {
-        let wanted = photos.map { (key: cacheKey($0.url, $0.signature, size), photo: $0, size: size, priority: priority) }
+        prefetch(photos.map { (photo: $0, size: size) }, priority: priority)
+    }
+
+    /// Prefetches each photo at its own size, in order.
+    func prefetch(_ requests: [(photo: Photo, size: DecodeSize)], priority: TaskPriority = .medium) {
+        let wanted = requests.map {
+            (key: cacheKey($0.photo.url, $0.photo.signature, $0.size), photo: $0.photo, size: $0.size, priority: priority)
+        }
         let wantedKeys = Set(wanted.map(\.key))
         for (key, running) in runningPrefetches where !wantedKeys.contains(key) {
             running.task.cancel()

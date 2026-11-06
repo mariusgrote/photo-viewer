@@ -22,9 +22,10 @@ enum BenchmarkFixtures {
     }
 
     /// 4032 × 3024 JPEGs as a phone takes them, every fourth one portrait, for opening and
-    /// stepping through photos in the photo view.
+    /// stepping through photos in the photo view. More than the grid shows at once, so some
+    /// have no thumbnail until scrolled to.
     static func cameraFolder() throws -> URL {
-        try folder("camera", count: 24, width: 4032, height: 3024, portraitEvery: 4)
+        try folder("camera-48", count: 48, width: 4032, height: 3024, portraitEvery: 4)
     }
 
     /// Tiny JPEGs with capture dates, for benchmarks dominated by file and metadata access.

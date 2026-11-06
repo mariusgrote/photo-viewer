@@ -71,4 +71,109 @@ final class ImagePipelineTests: XCTestCase {
         XCTAssertEqual(cached.size.width, 32)
         XCTAssertEqual(cached.size.height, 16)
     }
+
+    func testCancelledRequestDoesNotDecode() async throws {
+        let decoder = RecordingDecoder()
+        let pipeline = ImagePipeline(decodeLimit: 1, decoder: decoder.decode)
+        decoder.hold("busy.jpg")
+        let busy = Task { await pipeline.image(at: Self.url("busy.jpg"), signature: nil, maxPixel: 64) }
+        await waitUntil { decoder.count("busy.jpg") == 1 }
+        let scrolledAway = Task { await pipeline.image(at: Self.url("gone.jpg"), signature: nil, maxPixel: 64) }
+        try await Task.sleep(for: .milliseconds(50))
+        scrolledAway.cancel()
+        try await Task.sleep(for: .milliseconds(50))
+        decoder.release("busy.jpg")
+
+        let busyImage = await busy.value
+        let scrolledAwayImage = await scrolledAway.value
+        XCTAssertNotNil(busyImage)
+        XCTAssertNil(scrolledAwayImage)
+        XCTAssertEqual(decoder.count("gone.jpg"), 0)
+    }
+
+    func testNewestRequestDecodesFirst() async throws {
+        let order = DecodeOrder()
+        let gate = DispatchSemaphore(value: 0)
+        let pipeline = ImagePipeline(decodeLimit: 1) { url, _ in
+            if url.lastPathComponent == "busy.jpg" { gate.wait() }
+            return order.record(url)
+        }
+        let busy = Task { await pipeline.image(at: Self.url("busy.jpg"), signature: nil, maxPixel: 64) }
+        try await Task.sleep(for: .milliseconds(50))
+        let older = Task { await pipeline.image(at: Self.url("older.jpg"), signature: nil, maxPixel: 64) }
+        try await Task.sleep(for: .milliseconds(50))
+        let newer = Task { await pipeline.image(at: Self.url("newer.jpg"), signature: nil, maxPixel: 64) }
+        try await Task.sleep(for: .milliseconds(50))
+        gate.signal()
+        _ = await (busy.value, older.value, newer.value)
+
+        XCTAssertEqual(order.names, ["busy.jpg", "newer.jpg", "older.jpg"])
+    }
+
+    func testRequestJoiningAnAbandonedDecodeStillGetsTheImage() async throws {
+        let decoder = RecordingDecoder()
+        let pipeline = ImagePipeline(decodeLimit: 1, decoder: decoder.decode)
+        decoder.hold("busy.jpg")
+        let busy = Task { await pipeline.image(at: Self.url("busy.jpg"), signature: nil, maxPixel: 64) }
+        await waitUntil { decoder.count("busy.jpg") == 1 }
+        let abandoned = Task { await pipeline.image(at: Self.url("photo.jpg"), signature: nil, maxPixel: 64) }
+        try await Task.sleep(for: .milliseconds(50))
+        abandoned.cancel()
+        // Scrolled back before the cancellation reached the decode.
+        let returned = Task { await pipeline.image(at: Self.url("photo.jpg"), signature: nil, maxPixel: 64) }
+        try await Task.sleep(for: .milliseconds(50))
+        decoder.release("busy.jpg")
+
+        _ = await busy.value
+        _ = await abandoned.value
+        let image = await returned.value
+        XCTAssertNotNil(image)
+        XCTAssertEqual(decoder.count("photo.jpg"), 1)
+    }
+
+    func testPrefetchCancelsPhotosNoLongerNearby() async throws {
+        let decoder = RecordingDecoder()
+        let pipeline = ImagePipeline(decodeLimit: 1, decoder: decoder.decode)
+        decoder.hold("busy.jpg")
+        let busy = Task { await pipeline.image(at: Self.url("busy.jpg"), signature: nil, maxPixel: 64) }
+        await waitUntil { decoder.count("busy.jpg") == 1 }
+        let far = Photo(url: Self.url("far.jpg"), modifiedAt: nil, capturedAt: nil)
+        let near = Photo(url: Self.url("near.jpg"), modifiedAt: nil, capturedAt: nil)
+        pipeline.prefetch([far, near], maxPixel: 64)
+        try await Task.sleep(for: .milliseconds(100))
+        pipeline.prefetch([near], maxPixel: 64)
+        try await Task.sleep(for: .milliseconds(50))
+        decoder.release("busy.jpg")
+        _ = await busy.value
+
+        await waitUntil { pipeline.cachedImage(for: near, maxPixel: 64) != nil }
+        XCTAssertNotNil(pipeline.cachedImage(for: near, maxPixel: 64))
+        XCTAssertEqual(decoder.count("near.jpg"), 1)
+        XCTAssertEqual(decoder.count("far.jpg"), 0)
+    }
+
+    private static func url(_ name: String) -> URL {
+        URL(fileURLWithPath: "/tmp/ImagePipelineTests").appendingPathComponent(name)
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async {
+        for _ in 0..<150 {
+            if condition() { return }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+}
+
+private final class DecodeOrder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [String] = []
+    var names: [String] { lock.withLock { recorded } }
+
+    func record(_ url: URL) -> CGImage? {
+        lock.withLock { recorded.append(url.lastPathComponent) }
+        let context = CGContext(data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        return context?.makeImage()
+    }
 }

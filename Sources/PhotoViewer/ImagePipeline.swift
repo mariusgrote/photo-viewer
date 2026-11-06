@@ -1,6 +1,8 @@
 import AppKit
 import ImageIO
 
+/// Limits concurrent decodes. The newest request runs first: after a fast scroll, the photos on
+/// screen were requested last, and earlier requests are usually for cells already gone.
 private actor DecodeLimiter {
     private let limit: Int
     private var active = 0
@@ -18,7 +20,7 @@ private actor DecodeLimiter {
 
     func release() {
         if waiters.isEmpty { active -= 1 }
-        else { waiters.removeFirst().resume() }
+        else { waiters.removeLast().resume() }
     }
 }
 
@@ -37,24 +39,36 @@ struct ImageFileChange {
 /// so a changed file misses the cache while unrelated photos and other tabs keep theirs.
 @MainActor
 final class ImagePipeline {
-    private struct PendingDecode {
+    private final class PendingDecode {
         let id: Int
         let path: String
         let task: Task<CGImage?, Never>
+        /// Requests waiting for this decode that have not been cancelled.
+        var requesters = 0
+
+        init(id: Int, path: String, task: Task<CGImage?, Never>) {
+            self.id = id
+            self.path = path
+            self.task = task
+        }
     }
 
+    /// Decodes are CPU- and memory-heavy; leave some cores for the interface.
+    nonisolated static let defaultDecodeLimit = min(6, max(2, ProcessInfo.processInfo.activeProcessorCount - 2))
+
     static let shared = ImagePipeline()
-    private static let decodeLimiter = DecodeLimiter(limit: 4)
+    private let limiter: DecodeLimiter
     private let cache = NSCache<NSString, NSImage>()
     private let decoder: @Sendable (URL, Int) -> CGImage?
     private var inFlight: [String: PendingDecode] = [:]
     private var cachedKeys: [String: Set<String>] = [:]
     private var nextDecodeID = 0
-    private var prefetchRevision = 0
+    private var prefetchTasks: [String: Task<Void, Never>] = [:]
 
-    init(costLimit: Int = 384 * 1024 * 1024,
+    init(costLimit: Int = 384 * 1024 * 1024, decodeLimit: Int = ImagePipeline.defaultDecodeLimit,
          decoder: @escaping @Sendable (URL, Int) -> CGImage? = { ImagePipeline.decode($0, maxPixel: $1) }) {
         cache.totalCostLimit = costLimit
+        limiter = DecodeLimiter(limit: decodeLimit)
         self.decoder = decoder
     }
 
@@ -80,46 +94,67 @@ final class ImagePipeline {
         cache.object(forKey: cacheKey(url, signature, maxPixel) as NSString)
     }
 
+    /// Decodes `photos` in the background, and cancels earlier prefetches of photos not in the list.
     func prefetch(_ photos: [Photo], maxPixel: Int) {
-        prefetchRevision += 1
-        let revision = prefetchRevision
+        var tasks: [String: Task<Void, Never>] = [:]
         for photo in photos {
             let key = cacheKey(photo.url, photo.signature, maxPixel)
+            // Photos still near the selection keep their prefetch, so its decode is not restarted.
+            if let task = prefetchTasks.removeValue(forKey: key) {
+                tasks[key] = task
+                continue
+            }
             guard cache.object(forKey: key as NSString) == nil, inFlight[key] == nil else { continue }
-            Task(priority: .utility) {
+            tasks[key] = Task(priority: .utility) {
                 try? await Task.sleep(for: .milliseconds(50))
-                guard revision == prefetchRevision else { return }
+                guard !Task.isCancelled else { return }
                 _ = await image(for: photo, maxPixel: maxPixel, priority: .utility)
             }
         }
+        prefetchTasks.values.forEach { $0.cancel() }
+        prefetchTasks = tasks
     }
 
     func image(for photo: Photo, maxPixel: Int, priority: TaskPriority = .userInitiated) async -> NSImage? {
         await image(at: photo.url, signature: photo.signature, maxPixel: maxPixel, priority: priority)
     }
 
+    /// Returns the decoded image, or nil if it cannot be decoded or the calling task is cancelled.
+    /// A decode is cancelled once every request waiting for it is, unless it already started.
     func image(at url: URL, signature: FileSignature?, maxPixel: Int,
                priority: TaskPriority = .userInitiated) async -> NSImage? {
         let key = cacheKey(url, signature, maxPixel)
         if let cached = cache.object(forKey: key as NSString) { return cached }
+        // A grid cell can leave the screen before its request runs.
+        guard !Task.isCancelled else { return nil }
         let pending: PendingDecode
         if let existing = inFlight[key] {
             pending = existing
         } else {
             nextDecodeID += 1
             let decoder = decoder
+            let limiter = limiter
             pending = PendingDecode(id: nextDecodeID, path: url.path, task: Task.detached(priority: priority) {
-                await Self.decodeLimiter.acquire()
-                let image = decoder(url, maxPixel)
-                await Self.decodeLimiter.release()
+                await limiter.acquire()
+                let image = Task.isCancelled ? nil : decoder(url, maxPixel)
+                await limiter.release()
                 return image
             })
             inFlight[key] = pending
         }
-        let decoded = await pending.task.value
+        pending.requesters += 1
+        let decoded = await withTaskCancellationHandler {
+            await pending.task.value
+        } onCancel: {
+            Task { @MainActor in self.abandon(pending) }
+        }
         if let cached = cache.object(forKey: key as NSString) { return cached }
         guard let decoded else {
             if inFlight[key]?.id == pending.id { inFlight[key] = nil }
+            // Joined a decode that every earlier request had abandoned: start a new one.
+            if pending.task.isCancelled, !Task.isCancelled {
+                return await image(at: url, signature: signature, maxPixel: maxPixel, priority: priority)
+            }
             return nil
         }
         let image = NSImage(cgImage: decoded, size: NSSize(width: decoded.width, height: decoded.height))
@@ -131,6 +166,11 @@ final class ImagePipeline {
             cachedKeys[url.path, default: []].insert(key)
         }
         return image
+    }
+
+    private func abandon(_ pending: PendingDecode) {
+        pending.requesters -= 1
+        if pending.requesters == 0 { pending.task.cancel() }
     }
 
     private func cacheKey(_ url: URL, _ signature: FileSignature?, _ maxPixel: Int) -> String {

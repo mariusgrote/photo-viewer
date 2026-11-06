@@ -85,7 +85,44 @@ final class CaptureDateCache: @unchecked Sendable {
     var count: Int { lock.withLock { entries.count } }
 
     func date(at url: URL, signature: FileSignature) -> Date? {
-        let path = url.standardizedFileURL.path
+        date(at: url, signature: signature, path: url.standardizedFileURL.path)
+    }
+
+    /// Returns the capture dates of files in `folder`. Cached dates are looked up in one pass;
+    /// the rest are read several at once, since reading waits on the disk. Standardizes the
+    /// folder once: `standardizedFileURL` reads the disk, and every file in it standardizes to
+    /// the folder's path plus its name.
+    func dates(of photos: [Photo], in folder: URL) -> [Date?] {
+        let folderPath = folder.standardizedFileURL.path
+        let paths = photos.map { Self.path(of: $0.url, in: folderPath) }
+        var dates: [Date?] = Array(repeating: nil, count: photos.count)
+        var unread: [Int] = []
+        lock.withLock {
+            for (index, photo) in photos.enumerated() {
+                if let entry = entries[paths[index]], entry.signature == photo.signature {
+                    dates[index] = entry.date
+                } else {
+                    unread.append(index)
+                }
+            }
+        }
+        guard !unread.isEmpty else { return dates }
+        let read = ConcurrentResults<Date>(count: unread.count)
+        DispatchQueue.concurrentPerform(iterations: unread.count) { position in
+            let index = unread[position]
+            read[position] = date(at: photos[index].url, signature: photos[index].signature, path: paths[index])
+        }
+        for (position, index) in unread.enumerated() { dates[index] = read[position] }
+        return dates
+    }
+
+    /// A file's cache key: its folder's standardized path plus its name. Concatenates native
+    /// strings, since hashing a bridged `NSString` key is several times slower.
+    private static func path(of url: URL, in folderPath: String) -> String {
+        folderPath.hasSuffix("/") ? folderPath + url.lastPathComponent : folderPath + "/" + url.lastPathComponent
+    }
+
+    private func date(at url: URL, signature: FileSignature, path: String) -> Date? {
         if let entry = lock.withLock({ entries[path] }), entry.signature == signature { return entry.date }
         let date = reader(url)
         lock.withLock {
@@ -100,15 +137,28 @@ final class CaptureDateCache: @unchecked Sendable {
         return date
     }
 
-    /// Forgets files in `folder` that a scan no longer found.
+    /// Forgets files in `folder` that a scan no longer found. `urls` must be files directly in it.
     func retain(_ urls: [URL], in folder: URL) {
         let folderPath = folder.standardizedFileURL.path
-        let kept = Set(urls.map { $0.standardizedFileURL.path })
+        let kept = Set(urls.map { Self.path(of: $0, in: folderPath) })
         lock.withLock {
             entries = entries.filter {
                 ($0.key as NSString).deletingLastPathComponent != folderPath || kept.contains($0.key)
             }
         }
+    }
+}
+
+/// Fixed-size storage that `DispatchQueue.concurrentPerform` iterations fill, one index each.
+private final class ConcurrentResults<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [Value?]
+
+    init(count: Int) { values = Array(repeating: nil, count: count) }
+
+    subscript(index: Int) -> Value? {
+        get { lock.withLock { values[index] } }
+        set { lock.withLock { values[index] = newValue } }
     }
 }
 
@@ -122,23 +172,28 @@ enum PhotoCatalog {
             includingPropertiesForKeys: Array(keys),
             options: [.skipsHiddenFiles]
         )
-        let photos = urls.compactMap { url -> Photo? in
+        var photos = urls.compactMap { url -> Photo? in
             guard extensions.contains(url.pathExtension.lowercased()),
                   let values = try? url.resourceValues(forKeys: keys), values.isRegularFile == true else { return nil }
-            let signature = FileSignature(modifiedAt: values.contentModificationDate, size: values.fileSize)
-            let captured = sort == .captureDate ? captureDates.date(at: url, signature: signature) : nil
-            return Photo(url: url, modifiedAt: signature.modifiedAt, fileSize: signature.size, capturedAt: captured)
+            return Photo(url: url, modifiedAt: values.contentModificationDate, fileSize: values.fileSize, capturedAt: nil)
+        }
+        if sort == .captureDate {
+            let dates = captureDates.dates(of: photos, in: folder)
+            photos = photos.enumerated().map { index, photo in
+                Photo(url: photo.url, modifiedAt: photo.modifiedAt, fileSize: photo.fileSize, capturedAt: dates[index])
+            }
         }
         captureDates.retain(photos.map(\.url), in: folder)
         return sorted(photos, by: sort)
     }
 
     static func sorted(_ photos: [Photo], by sort: PhotoSort) -> [Photo] {
-        photos.sorted { a, b in
-            if sort == .captureDate, let ad = a.capturedAt ?? a.modifiedAt,
-               let bd = b.capturedAt ?? b.modifiedAt, ad != bd { return ad < bd }
+        // Read each name and date once, not once per comparison.
+        let keyed = photos.map { (photo: $0, name: $0.name, date: sort == .captureDate ? $0.displayDate : nil) }
+        return keyed.sorted { a, b in
+            if let ad = a.date, let bd = b.date, ad != bd { return ad < bd }
             return a.name.localizedStandardCompare(b.name) == .orderedAscending
-        }
+        }.map(\.photo)
     }
 
     static func nextIndex(current: Int, count: Int, direction: Int) -> (index: Int, wrapped: Bool)? {
@@ -153,15 +208,17 @@ enum PhotoCatalog {
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any],
               let raw = exif[kCGImagePropertyExifDateTimeOriginal] as? String else { return nil }
-        return makeEXIFDateFormatter().date(from: raw)
+        return exifDateFormatter.date(from: raw)
     }
 
-    private static func makeEXIFDateFormatter() -> DateFormatter {
+    /// Created once: making a formatter costs more than parsing with it. `DateFormatter` is
+    /// thread-safe, and scans read dates from several threads.
+    private static let exifDateFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
         formatter.locale = Locale(identifier: "en_US_POSIX")
         return formatter
-    }
+    }()
 }
 
 struct PhotoDetails {

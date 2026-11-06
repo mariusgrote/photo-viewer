@@ -180,6 +180,13 @@ final class PhotoCacheTests: XCTestCase {
         XCTAssertEqual(reader.total, 3)
         XCTAssertEqual(reader.count("b.jpg"), 1)
 
+        // The same folder through a path that is not standardized shares the cached dates.
+        let alias = folder.appendingPathComponent("..").appendingPathComponent(folder.lastPathComponent)
+        XCTAssertEqual(try PhotoCatalog.scan(alias, sort: .captureDate, captureDates: cache).map(\.name),
+                       ["c.jpg", "b.jpg", "a.jpg"])
+        XCTAssertEqual(reader.total, 3)
+        XCTAssertEqual(cache.count, 3)
+
         // A changed file is read again and moves to its new position.
         reader.set("a.jpg", Date(timeIntervalSince1970: 500))
         try change(folder.appendingPathComponent("a.jpg"), offset: 10)

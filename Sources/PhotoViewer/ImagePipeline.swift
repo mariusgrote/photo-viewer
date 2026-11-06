@@ -34,7 +34,7 @@ private actor DecodeLimiter {
     }
 }
 
-/// Posted when a file's cached images were invalidated. `userInfo` holds an `ImageFileChange`.
+/// Posted when files' cached images were invalidated. `userInfo["changes"]` holds `[ImageFileChange]`.
 extension Notification.Name {
     static let imageFileDidChange = Notification.Name("PhotoViewer.imageFileDidChange")
 }
@@ -86,15 +86,29 @@ final class ImagePipeline {
     /// Drops cached images of `url` other than the `keeping` version, and tells browsers showing
     /// the file to rescan. Pending decodes still finish for the requests waiting on them.
     func invalidate(_ url: URL, keeping signature: FileSignature?) {
-        let current = signature.map { "\(url.path)|\(Self.versionKey($0))|" }
-        let stale = (cachedKeys[url.path] ?? []).filter { !(current.map($0.hasPrefix) ?? false) }
-        for key in stale { cache.removeObject(forKey: key as NSString) }
-        cachedKeys[url.path]?.subtract(stale)
-        if cachedKeys[url.path]?.isEmpty == true { cachedKeys[url.path] = nil }
+        invalidate([ImageFileChange(url: url, signature: signature)])
+    }
+
+    /// Invalidates several files at once, with one notification for all of them.
+    func invalidate(_ changes: [ImageFileChange]) {
+        guard !changes.isEmpty else { return }
+        var kept: [String: String?] = [:]
+        for change in changes {
+            let path = change.url.path
+            let current = change.signature.map { "\(path)|\(Self.versionKey($0))|" }
+            // A nil version is a deleted file: drop every version of it.
+            kept.updateValue(current, forKey: path)
+            let stale = (cachedKeys[path] ?? []).filter { !(current.map($0.hasPrefix) ?? false) }
+            for key in stale { cache.removeObject(forKey: key as NSString) }
+            cachedKeys[path]?.subtract(stale)
+            if cachedKeys[path]?.isEmpty == true { cachedKeys[path] = nil }
+        }
         // A later request for a dropped version decodes again rather than joining an older read.
-        inFlight = inFlight.filter { $0.value.path != url.path || (current.map($0.key.hasPrefix) ?? false) }
-        NotificationCenter.default.post(name: .imageFileDidChange, object: self,
-                                        userInfo: ["change": ImageFileChange(url: url, signature: signature)])
+        inFlight = inFlight.filter { key, pending in
+            guard let current = kept[pending.path] else { return true }
+            return current.map(key.hasPrefix) ?? false
+        }
+        NotificationCenter.default.post(name: .imageFileDidChange, object: self, userInfo: ["changes": changes])
     }
 
     func cachedImage(for photo: Photo, maxPixel: Int) -> NSImage? {

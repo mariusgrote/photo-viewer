@@ -36,4 +36,30 @@ final class PhotoCatalogTests: XCTestCase {
         try Data().write(to: child.appendingPathComponent("nested.jpg"))
         XCTAssertEqual(try PhotoCatalog.scan(root, sort: .filename).map(\.name), ["top.jpg"])
     }
+
+    func testCaptureDateScanReadsEveryFileAndSortsByDate() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let count = 64
+        for index in 0..<count {
+            try Data().write(to: root.appendingPathComponent(String(format: "photo%02d.jpg", index)))
+        }
+        // Capture dates run against filename order; every fifth photo has none.
+        let cache = CaptureDateCache { url in
+            let index = Int(url.deletingPathExtension().lastPathComponent.dropFirst(5))!
+            return index % 5 == 0 ? nil : Date(timeIntervalSince1970: Double(1_000 - index))
+        }
+
+        let photos = try PhotoCatalog.scan(root, sort: .captureDate, captureDates: cache)
+
+        XCTAssertEqual(photos.count, count)
+        XCTAssertEqual(cache.count, count)
+        for photo in photos {
+            let index = Int(photo.url.deletingPathExtension().lastPathComponent.dropFirst(5))!
+            XCTAssertEqual(photo.capturedAt, index % 5 == 0 ? nil : Date(timeIntervalSince1970: Double(1_000 - index)))
+        }
+        let dates = photos.compactMap(\.displayDate)
+        XCTAssertEqual(dates, dates.sorted())
+    }
 }

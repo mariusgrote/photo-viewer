@@ -173,6 +173,40 @@ final class ImagePipelineTests: XCTestCase {
         XCTAssertEqual(decoder.count("far.jpg"), 0)
     }
 
+    func testInvalidatingSeveralFilesPostsOneNotification() throws {
+        let pipeline = ImagePipeline()
+        var received: [[ImageFileChange]] = []
+        let observer = NotificationCenter.default.addObserver(forName: .imageFileDidChange, object: pipeline,
+                                                              queue: nil) { notification in
+            received.append(notification.userInfo?["changes"] as? [ImageFileChange] ?? [])
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        let urls = (0..<3).map { URL(fileURLWithPath: "/tmp/changed-\($0).jpg") }
+
+        pipeline.invalidate(urls.map { ImageFileChange(url: $0, signature: nil) })
+
+        XCTAssertEqual(received.count, 1)
+        XCTAssertEqual(received.first?.map(\.url), urls)
+    }
+
+    func testDeletedFileDropsItsPendingDecode() async throws {
+        let decoder = RecordingDecoder()
+        let pipeline = ImagePipeline(decoder: decoder.decode)
+        let url = URL(fileURLWithPath: "/tmp/deleted.jpg")
+        let signature = FileSignature(modifiedAt: Date(timeIntervalSince1970: 1), size: 1)
+        decoder.hold("deleted.jpg")
+        let first = Task { await pipeline.image(at: url, signature: signature, maxPixel: 64) }
+        for _ in 0..<100 where decoder.count("deleted.jpg") == 0 { try await Task.sleep(for: .milliseconds(10)) }
+
+        pipeline.invalidate([ImageFileChange(url: url, signature: nil)])
+        decoder.release("deleted.jpg")
+        _ = await first.value
+        _ = await pipeline.image(at: url, signature: signature, maxPixel: 64)
+
+        // The dropped decode is not joined or cached, so the second request reads the file again.
+        XCTAssertEqual(decoder.count("deleted.jpg"), 2)
+    }
+
     private static func url(_ name: String) -> URL {
         URL(fileURLWithPath: "/tmp/ImagePipelineTests").appendingPathComponent(name)
     }

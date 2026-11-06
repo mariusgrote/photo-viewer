@@ -45,7 +45,7 @@ final class PhotoCacheTests: XCTestCase {
         let second = try makeFolder("second", files: ["c.png"])
         let decoder = RecordingDecoder()
         defer { decoder.release("c.png") }
-        let pipeline = ImagePipeline { decoder.decode($0, maxPixel: $1) }
+        let pipeline = ImagePipeline { decoder.decode($0, maxPixel: $1.longerSide) }
         let left = try makeModel(pipeline)
         let right = try makeModel(pipeline)
 
@@ -113,7 +113,7 @@ final class PhotoCacheTests: XCTestCase {
         let folder = try makeFolder("shared", files: ["a.png", "b.png"])
         let decoder = RecordingDecoder()
         defer { decoder.release("a.png") }
-        let pipeline = ImagePipeline { decoder.decode($0, maxPixel: $1) }
+        let pipeline = ImagePipeline { decoder.decode($0, maxPixel: $1.longerSide) }
         let left = try makeModel(pipeline)
         let right = try makeModel(pipeline)
         left.selectFolder(folder)

@@ -21,6 +21,13 @@ enum BenchmarkFixtures {
         try folder("large", count: largePhotoCount, width: 3000, height: 2000)
     }
 
+    /// 4032 × 3024 JPEGs as a phone takes them, every fourth one portrait, for opening and
+    /// stepping through photos in the photo view. More than the grid shows at once, so some
+    /// have no thumbnail until scrolled to.
+    static func cameraFolder() throws -> URL {
+        try folder("camera-48", count: 48, width: 4032, height: 3024, portraitEvery: 4)
+    }
+
     /// Tiny JPEGs with capture dates, for benchmarks dominated by file and metadata access.
     static func smallFolder() throws -> URL {
         try folder("small", count: smallPhotoCount, width: 64, height: 48)
@@ -63,7 +70,8 @@ enum BenchmarkFixtures {
         return context.makeImage()!
     }
 
-    private static func folder(_ name: String, count: Int, width: Int, height: Int) throws -> URL {
+    private static func folder(_ name: String, count: Int, width: Int, height: Int,
+                               portraitEvery: Int? = nil) throws -> URL {
         let folder = root.appendingPathComponent(name, isDirectory: true)
         let marker = folder.appendingPathComponent(".complete")
         if FileManager.default.fileExists(atPath: marker.path) { return folder }
@@ -80,7 +88,9 @@ enum BenchmarkFixtures {
                 let url = folder.appendingPathComponent(String(format: "IMG_%05d.jpg", index))
                 // Capture dates run against filename order, so the two sorts differ.
                 let captured = formatter.string(from: start.addingTimeInterval(Double(count - index) * 3_600))
-                try writeJPEG(makeImage(width: width, height: height, seed: index), to: url, capturedAt: captured)
+                let portrait = portraitEvery.map { index % $0 == $0 - 1 } ?? false
+                try writeJPEG(makeImage(width: portrait ? height : width, height: portrait ? width : height, seed: index),
+                              to: url, capturedAt: captured)
             } catch {
                 errors.append(error)
             }

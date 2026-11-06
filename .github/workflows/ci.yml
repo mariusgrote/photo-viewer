@@ -56,12 +56,45 @@ jobs:
           restore-keys: |
             bench-${{ runner.os }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
 
+      # The same comparison as `scripts/benchmark.sh --compare`, a step per phase. Both sides build,
+      # and later run, as parallel steps on this runner, so a runner that slows down partway
+      # through slows both alike instead of whichever side ran second.
+      - name: Check out base branch
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: scripts/benchmark.sh prepare "origin/$BASE_REF"
+
+      - name: Build base branch
+        id: build-base
+        background: true
+        run: scripts/benchmark.sh build base
+
+      - name: Build this change
+        id: build-current
+        background: true
+        run: scripts/benchmark.sh build current
+
+      - wait: [build-base, build-current]
+
+      - name: Write fixtures
+        run: scripts/benchmark.sh fixtures
+
+      - name: Benchmark base branch
+        id: bench-base
+        background: true
+        run: scripts/benchmark.sh run base
+
+      - name: Benchmark this change
+        id: bench-current
+        background: true
+        run: scripts/benchmark.sh run current
+
+      - wait: [bench-base, bench-current]
+
       # Shared runners are noisy, so only large slowdowns fail the check. The job summary and
       # the pull request comment show every change; compare locally for smaller ones.
       - name: Compare with base branch
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: scripts/benchmark.sh --compare "origin/$BASE_REF" --threshold 50 --summary "$GITHUB_STEP_SUMMARY"
+        run: scripts/benchmark.sh report --threshold 50 --summary "$GITHUB_STEP_SUMMARY"
 
       # Raw numbers only: benchmark-comment.yml rebuilds the table with the trusted script.
       - name: Collect results for the pull request comment

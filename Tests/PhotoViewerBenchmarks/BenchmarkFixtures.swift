@@ -120,3 +120,13 @@ private final class ErrorList: @unchecked Sendable {
     var first: Error? { lock.withLock { errors.first } }
     func append(_ error: Error) { lock.withLock { errors.append(error) } }
 }
+
+/// Writes every fixture folder. `scripts/benchmark.sh` runs this before the benchmarks, so the
+/// base and the change, which run at the same time, don't both write them, and neither pays for it.
+final class BenchmarkFixtureSetup: BenchmarkCase {
+    func testWriteFixtures() throws {
+        _ = try BenchmarkFixtures.largeFolder()
+        _ = try BenchmarkFixtures.cameraFolder()
+        _ = try BenchmarkFixtures.smallFolder()
+    }
+}

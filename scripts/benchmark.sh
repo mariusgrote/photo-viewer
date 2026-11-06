@@ -54,12 +54,20 @@ fi
 # Check out the base in a reused worktree, so its build is cached between runs.
 base_dir="$out_dir/base-worktree"
 base_commit=$(git rev-parse --verify "$compare^{commit}")
-if [ -d "$base_dir/.git" ] || [ -f "$base_dir/.git" ]; then
+git worktree prune
+# Require .git in the folder itself: without it, git would find the enclosing repository instead.
+if [ -e "$base_dir/.git" ] && git -C "$base_dir" rev-parse --git-dir >/dev/null 2>&1; then
     git -C "$base_dir" checkout --quiet --force --detach "$base_commit"
     git -C "$base_dir" clean --quiet -fdx -e .build
 else
-    git worktree prune
-    git worktree add --detach "$base_dir" "$base_commit"
+    # Missing, or stale because .build came from the CI cache or another clone, whose
+    # .git/worktrees entry is gone. Recreate it, keeping the base's cached build.
+    base_build="$out_dir/base-build.tmp"
+    rm -rf "$base_build"
+    if [ -d "$base_dir/.build" ]; then mv "$base_dir/.build" "$base_build"; fi
+    rm -rf "$base_dir"
+    git worktree add --quiet --detach "$base_dir" "$base_commit"
+    if [ -d "$base_build" ]; then mv "$base_build" "$base_dir/.build"; fi
 fi
 
 # Run the current benchmarks against the base code, so both sides measure the same scenarios.

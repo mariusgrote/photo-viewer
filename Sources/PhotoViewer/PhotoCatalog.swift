@@ -112,6 +112,19 @@ final class CaptureDateCache: @unchecked Sendable {
     }
 }
 
+/// Fixed-size storage that `DispatchQueue.concurrentPerform` iterations fill, one index each.
+private final class ConcurrentResults<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [Value?]
+
+    init(count: Int) { values = Array(repeating: nil, count: count) }
+
+    subscript(index: Int) -> Value? {
+        get { lock.withLock { values[index] } }
+        set { lock.withLock { values[index] = newValue } }
+    }
+}
+
 enum PhotoCatalog {
     static let extensions: Set<String> = ["jpg", "jpeg", "heic", "heif", "png", "tif", "tiff", "webp", "gif", "bmp"]
 
@@ -122,23 +135,33 @@ enum PhotoCatalog {
             includingPropertiesForKeys: Array(keys),
             options: [.skipsHiddenFiles]
         )
-        let photos = urls.compactMap { url -> Photo? in
+        var photos = urls.compactMap { url -> Photo? in
             guard extensions.contains(url.pathExtension.lowercased()),
                   let values = try? url.resourceValues(forKeys: keys), values.isRegularFile == true else { return nil }
-            let signature = FileSignature(modifiedAt: values.contentModificationDate, size: values.fileSize)
-            let captured = sort == .captureDate ? captureDates.date(at: url, signature: signature) : nil
-            return Photo(url: url, modifiedAt: signature.modifiedAt, fileSize: signature.size, capturedAt: captured)
+            return Photo(url: url, modifiedAt: values.contentModificationDate, fileSize: values.fileSize, capturedAt: nil)
+        }
+        if sort == .captureDate {
+            // Reading metadata waits on the disk, so read several files at once.
+            let dates = ConcurrentResults<Date>(count: photos.count)
+            let unread = photos
+            DispatchQueue.concurrentPerform(iterations: unread.count) { index in
+                dates[index] = captureDates.date(at: unread[index].url, signature: unread[index].signature)
+            }
+            photos = photos.enumerated().map { index, photo in
+                Photo(url: photo.url, modifiedAt: photo.modifiedAt, fileSize: photo.fileSize, capturedAt: dates[index])
+            }
         }
         captureDates.retain(photos.map(\.url), in: folder)
         return sorted(photos, by: sort)
     }
 
     static func sorted(_ photos: [Photo], by sort: PhotoSort) -> [Photo] {
-        photos.sorted { a, b in
-            if sort == .captureDate, let ad = a.capturedAt ?? a.modifiedAt,
-               let bd = b.capturedAt ?? b.modifiedAt, ad != bd { return ad < bd }
+        // Read each name and date once, not once per comparison.
+        let keyed = photos.map { (photo: $0, name: $0.name, date: sort == .captureDate ? $0.displayDate : nil) }
+        return keyed.sorted { a, b in
+            if let ad = a.date, let bd = b.date, ad != bd { return ad < bd }
             return a.name.localizedStandardCompare(b.name) == .orderedAscending
-        }
+        }.map(\.photo)
     }
 
     static func nextIndex(current: Int, count: Int, direction: Int) -> (index: Int, wrapped: Bool)? {
@@ -153,15 +176,17 @@ enum PhotoCatalog {
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any],
               let raw = exif[kCGImagePropertyExifDateTimeOriginal] as? String else { return nil }
-        return makeEXIFDateFormatter().date(from: raw)
+        return exifDateFormatter.date(from: raw)
     }
 
-    private static func makeEXIFDateFormatter() -> DateFormatter {
+    /// Created once: making a formatter costs more than parsing with it. `DateFormatter` is
+    /// thread-safe, and scans read dates from several threads.
+    private static let exifDateFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
         formatter.locale = Locale(identifier: "en_US_POSIX")
         return formatter
-    }
+    }()
 }
 
 struct PhotoDetails {

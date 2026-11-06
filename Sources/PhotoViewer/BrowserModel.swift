@@ -111,8 +111,8 @@ final class BrowserModel: ObservableObject {
         folderTree.observe(roots)
         fileChangeObserver = NotificationCenter.default.publisher(for: .imageFileDidChange, object: self.imagePipeline)
             .sink { [weak self] notification in
-                guard let change = notification.userInfo?["change"] as? ImageFileChange else { return }
-                MainActor.assumeIsolated { self?.fileDidChange(change) }
+                guard let changes = notification.userInfo?["changes"] as? [ImageFileChange] else { return }
+                MainActor.assumeIsolated { self?.filesDidChange(changes) }
             }
         if restoreOnLaunch && restoreLastPosition, let path = defaults.string(forKey: "lastFolder") {
             let url = URL(fileURLWithPath: path)
@@ -216,12 +216,27 @@ final class BrowserModel: ObservableObject {
         refresh(restoring: restoring)
     }
 
-    /// Another browser or a rotation changed a file. Rescan if this browser shows an older version.
-    private func fileDidChange(_ change: ImageFileChange) {
-        guard let folder, change.url.deletingLastPathComponent().standardizedFileURL == folder,
-              photos.first(where: { $0.url.standardizedFileURL == change.url.standardizedFileURL })?.signature
-                != change.signature else { return }
-        scheduleRefresh(refreshingSubfolders: false)
+    /// Another browser or a rotation changed files. Rescan if this browser shows an older version.
+    private func filesDidChange(_ changes: [ImageFileChange]) {
+        guard let folder else { return }
+        // `standardizedFileURL` reads the disk, so standardize each parent folder once, and match
+        // files by name within this folder rather than standardizing every photo.
+        var parents: [URL: Bool] = [:]
+        var shown: [String: FileSignature]?
+        for change in changes {
+            let parent = change.url.deletingLastPathComponent()
+            let inFolder = parents[parent] ?? (parent.standardizedFileURL == folder)
+            parents[parent] = inFolder
+            guard inFolder else { continue }
+            if shown == nil {
+                shown = Dictionary(photos.map { ($0.url.lastPathComponent, $0.signature) },
+                                   uniquingKeysWith: { first, _ in first })
+            }
+            if shown?[change.url.lastPathComponent] != change.signature {
+                scheduleRefresh(refreshingSubfolders: false)
+                return
+            }
+        }
     }
 
     private func scheduleRefresh(refreshingSubfolders: Bool = true) {
@@ -363,9 +378,10 @@ final class BrowserModel: ObservableObject {
     /// Drops cached images only for files that changed or disappeared in this folder.
     private func invalidateChangedImages(from earlier: [Photo], to current: [Photo]) {
         let signatures = Dictionary(current.map { ($0.url, $0.signature) }, uniquingKeysWith: { first, _ in first })
-        for photo in earlier where signatures[photo.url] != photo.signature {
-            imagePipeline.invalidate(photo.url, keeping: signatures[photo.url])
-        }
+        imagePipeline.invalidate(earlier.compactMap { photo in
+            signatures[photo.url] == photo.signature ? nil
+                : ImageFileChange(url: photo.url, signature: signatures[photo.url])
+        })
     }
 
     private func loadSelectedCaptureDate() {

@@ -20,7 +20,7 @@ var arguments = CommandLine.arguments.dropFirst()
 while let argument = arguments.popFirst() {
     switch argument {
     case "--threshold": threshold = Double(arguments.popFirst() ?? "") ?? threshold
-    case "--base-label": baseLabel = arguments.popFirst() ?? baseLabel
+    case "--base-label": baseLabel = plain(arguments.popFirst() ?? baseLabel)
     default: files.append(argument)
     }
 }
@@ -34,7 +34,20 @@ func load(_ path: String) -> [Result] {
         FileHandle.standardError.write(Data("Cannot read \(path)\n".utf8))
         exit(2)
     }
-    return text.split(separator: "\n").compactMap { try? JSONDecoder().decode(Result.self, from: Data($0.utf8)) }
+    // Results may come from untrusted pull request code, so keep only plain names and finite numbers.
+    let results = text.split(separator: "\n").prefix(200).compactMap {
+        try? JSONDecoder().decode(Result.self, from: Data($0.utf8))
+    }
+    return results.compactMap { result in
+        guard (0..<1e9).contains(result.median), (0..<1e9).contains(result.min), result.median > 0 else { return nil }
+        return Result(name: plain(result.name), median: result.median, min: result.min)
+    }
+}
+
+/// Restricts text from result files to characters that cannot form Markdown, HTML, or mentions.
+func plain(_ text: String) -> String {
+    let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-")
+    return String(text.prefix(80).map { allowed.contains($0) ? $0 : "?" })
 }
 
 func ms(_ value: Double) -> String { String(format: "%.1f ms", value) }

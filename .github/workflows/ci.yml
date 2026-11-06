@@ -6,6 +6,11 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Jobs here run pull request code, so they only get read access. Benchmark results are
+# posted on the pull request by benchmark-comment.yml, which never runs pull request code.
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -51,7 +56,27 @@ jobs:
           restore-keys: |
             bench-${{ runner.os }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
 
-      # Shared runners are noisy, so only large slowdowns fail the check. The table in the job
-      # summary shows every change; compare locally with scripts/benchmark.sh for smaller ones.
+      # Shared runners are noisy, so only large slowdowns fail the check. The job summary and
+      # the pull request comment show every change; compare locally for smaller ones.
       - name: Compare with base branch
-        run: scripts/benchmark.sh --compare "origin/${{ github.base_ref }}" --threshold 50 --summary "$GITHUB_STEP_SUMMARY"
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: scripts/benchmark.sh --compare "origin/$BASE_REF" --threshold 50 --summary "$GITHUB_STEP_SUMMARY"
+
+      # Raw numbers only: benchmark-comment.yml rebuilds the table with the trusted script.
+      - name: Collect results for the pull request comment
+        if: ${{ !cancelled() }}
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          mkdir -p benchmark-results
+          printf '%s\n' "$PR_NUMBER" > benchmark-results/pr-number
+          cp .build/benchmarks/current.jsonl benchmark-results/ 2>/dev/null || true
+          cp .build/benchmarks/base.jsonl benchmark-results/ 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: benchmark-results
+          path: benchmark-results/
+          retention-days: 7

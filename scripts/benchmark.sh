@@ -29,6 +29,7 @@ out_dir="$root/.build/benchmarks"
 mkdir -p "$out_dir"
 current="$out_dir/current.jsonl"
 base="$out_dir/base.jsonl"
+rm -f "$current" "$base"
 
 run_benchmarks() {
     rm -f "$2"
@@ -71,6 +72,7 @@ fi
 if ! run_benchmarks "$base_dir" "$base"; then
     message="Benchmarks could not run against $compare, probably because they use code added since. No comparison was made."
     echo "$message" >&2
+    rm -f "$base"
     [ -n "$summary" ] && printf '%s\n' "$message" >> "$summary"
     run_benchmarks "$root" "$current"
     report --threshold "$threshold" "$current"

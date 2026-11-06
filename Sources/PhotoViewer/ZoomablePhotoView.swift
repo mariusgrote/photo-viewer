@@ -74,6 +74,13 @@ final class PhotoCanvasView: NSView {
 
     var drawsWithLayer: Bool { layerImage != nil }
 
+    /// The photo shown and the longer side of its image in pixels, for tests.
+    var shownPhoto: (id: URL, pixels: Int)? {
+        guard let photoID, let photoImage,
+              let cgImage = photoImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        return (photoID, max(cgImage.width, cgImage.height))
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         updateLayout(anchorAtCursor: false)

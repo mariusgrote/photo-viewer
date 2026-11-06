@@ -74,7 +74,7 @@ final class ImagePipelineTests: XCTestCase {
 
     func testCancelledRequestDoesNotDecode() async throws {
         let decoder = RecordingDecoder()
-        let pipeline = ImagePipeline(decodeLimit: 1, decoder: decoder.decode)
+        let pipeline = ImagePipeline(decodeLimit: 1, decoder: { decoder.decode($0, maxPixel: $1.longerSide) })
         decoder.hold("busy.jpg")
         let busy = Task { await pipeline.image(at: Self.url("busy.jpg"), signature: nil, maxPixel: 64) }
         await waitUntil { decoder.count("busy.jpg") == 1 }
@@ -133,7 +133,7 @@ final class ImagePipelineTests: XCTestCase {
 
     func testRequestJoiningAnAbandonedDecodeStillGetsTheImage() async throws {
         let decoder = RecordingDecoder()
-        let pipeline = ImagePipeline(decodeLimit: 1, decoder: decoder.decode)
+        let pipeline = ImagePipeline(decodeLimit: 1, decoder: { decoder.decode($0, maxPixel: $1.longerSide) })
         decoder.hold("busy.jpg")
         let busy = Task { await pipeline.image(at: Self.url("busy.jpg"), signature: nil, maxPixel: 64) }
         await waitUntil { decoder.count("busy.jpg") == 1 }
@@ -154,7 +154,7 @@ final class ImagePipelineTests: XCTestCase {
 
     func testPrefetchCancelsPhotosNoLongerNearby() async throws {
         let decoder = RecordingDecoder()
-        let pipeline = ImagePipeline(decodeLimit: 1, decoder: decoder.decode)
+        let pipeline = ImagePipeline(decodeLimit: 1, decoder: { decoder.decode($0, maxPixel: $1.longerSide) })
         decoder.hold("busy.jpg")
         let busy = Task { await pipeline.image(at: Self.url("busy.jpg"), signature: nil, maxPixel: 64) }
         await waitUntil { decoder.count("busy.jpg") == 1 }
@@ -191,7 +191,7 @@ final class ImagePipelineTests: XCTestCase {
 
     func testDeletedFileDropsItsPendingDecode() async throws {
         let decoder = RecordingDecoder()
-        let pipeline = ImagePipeline(decoder: decoder.decode)
+        let pipeline = ImagePipeline(decoder: { decoder.decode($0, maxPixel: $1.longerSide) })
         let url = URL(fileURLWithPath: "/tmp/deleted.jpg")
         let signature = FileSignature(modifiedAt: Date(timeIntervalSince1970: 1), size: 1)
         decoder.hold("deleted.jpg")
@@ -205,6 +205,82 @@ final class ImagePipelineTests: XCTestCase {
 
         // The dropped decode is not joined or cached, so the second request reads the file again.
         XCTAssertEqual(decoder.count("deleted.jpg"), 2)
+    }
+
+    func testDecodeSizeFitsPhotoInsideBox() {
+        let wide = DecodeSize(width: 2400, height: 1600)
+        XCTAssertEqual(wide.fittedLongerSide(width: 4032, height: 3024), 2134)
+        XCTAssertEqual(wide.fittedLongerSide(width: 3024, height: 4032), 1600)
+        XCTAssertEqual(wide.fittedLongerSide(width: 800, height: 600), 800)
+        XCTAssertEqual(DecodeSize(maxPixel: 384).fittedLongerSide(width: 4032, height: 3024), 384)
+        XCTAssertEqual(DecodeSize.original.fittedLongerSide(width: 4032, height: 3024), 4032)
+        XCTAssertEqual(DecodeSize(maxPixel: 384).description, "384")
+        XCTAssertEqual(wide.description, "2400x1600")
+    }
+
+    func testDecodesPortraitPhotoToFitWideBox() throws {
+        // Stored landscape and turned upright by its orientation, as cameras save portraits.
+        let url = try Self.writeJPEG(width: 2400, height: 1800, orientation: 6)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let image = try XCTUnwrap(ImagePipeline.decode(url, size: DecodeSize(width: 2000, height: 1000)))
+
+        XCTAssertEqual(image.width, 750)
+        XCTAssertEqual(image.height, 1000)
+    }
+
+    func testPhotoViewImagesAreConvertedToDisplayColorSpace() async throws {
+        let url = try Self.writeJPEG(width: 2400, height: 1800, orientation: 1)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let pipeline = ImagePipeline()
+        let displaySpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3))
+        pipeline.displayColorSpace = displaySpace
+        let signature = FileSignature.read(url)
+
+        let photoViewResult = await pipeline.image(at: url, signature: signature, size: DecodeSize(width: 1200, height: 1200))
+        let thumbnailResult = await pipeline.image(at: url, signature: signature, maxPixel: 256)
+        let photoView = try XCTUnwrap(photoViewResult?.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let thumbnail = try XCTUnwrap(thumbnailResult?.cgImage(forProposedRect: nil, context: nil, hints: nil))
+
+        XCTAssertEqual(photoView.colorSpace, displaySpace)
+        XCTAssertEqual(photoView.width, 1200)
+        // Grid thumbnails stay as decoded; converting them cost more than it saved.
+        XCTAssertNotEqual(thumbnail.colorSpace, displaySpace)
+    }
+
+    func testPrefetchDecodesNearestPhotoFirst() async throws {
+        let order = DecodeOrder()
+        let gate = DispatchSemaphore(value: 0)
+        let pipeline = ImagePipeline(decodeLimit: 1) { url, _ in
+            if url.lastPathComponent == "busy.jpg" { gate.wait() }
+            return order.record(url)
+        }
+        let busy = Task { await pipeline.image(at: Self.url("busy.jpg"), signature: nil, maxPixel: 64) }
+        try await Task.sleep(for: .milliseconds(50))
+        let photos = ["next.jpg", "after.jpg", "previous.jpg"].map {
+            Photo(url: Self.url($0), modifiedAt: nil, capturedAt: nil)
+        }
+        pipeline.prefetch(photos, maxPixel: 64)
+        try await Task.sleep(for: .milliseconds(50))
+        gate.signal()
+        _ = await busy.value
+        await waitUntil { order.names.count == 4 }
+
+        XCTAssertEqual(order.names, ["busy.jpg", "next.jpg", "after.jpg", "previous.jpg"])
+    }
+
+    private static func writeJPEG(width: Int, height: Int, orientation: Int) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).jpg")
+        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                              bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(NSColor.orange.cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()),
+                                   [kCGImagePropertyOrientation: orientation] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return url
     }
 
     private static func url(_ name: String) -> URL {

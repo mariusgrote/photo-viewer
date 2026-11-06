@@ -306,8 +306,33 @@ final class BrowserModel: ObservableObject {
 
     private func updateGridSelection() {
         let url = isSingleView || isFullScreen ? nil : selectedURL
-        if gridSelection.url != url { gridSelection.url = url }
+        guard gridSelection.url != url else { return }
+        gridSelection.url = url
+        predecodeSelectedPhoto()
     }
+
+    /// The photo view's pixel size at fit, reported by the grid, which has the same size.
+    var photoViewDecodeSize: DecodeSize? {
+        didSet { if photoViewDecodeSize != oldValue { predecodeSelectedPhoto() } }
+    }
+
+    /// The direction of the last step through photos, so the photo view decodes ahead that way.
+    private(set) var stepDirection = 1
+
+    /// Decodes the photo selected in the grid at the photo view's size, so opening it shows it at
+    /// once. Waits until the selection rests, so arrowing through the grid doesn't decode every
+    /// photo it passes.
+    private func predecodeSelectedPhoto() {
+        predecode?.cancel()
+        guard !isSingleView, !isFullScreen, let size = photoViewDecodeSize, let photo = selectedPhoto else { return }
+        predecode = Task { [imagePipeline] in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled else { return }
+            imagePipeline.prefetch([photo], size: size)
+        }
+    }
+
+    private var predecode: Task<Void, Never>?
 
     func selectPhoto(_ url: URL) {
         guard photoIndex[url] != nil else { return }
@@ -335,6 +360,7 @@ final class BrowserModel: ObservableObject {
 
     func advance(_ direction: Int) {
         guard let next = PhotoCatalog.nextIndex(current: selectedIndex, count: photos.count, direction: direction) else { return }
+        stepDirection = direction < 0 ? -1 : 1
         selectPhoto(photos[next.index].url)
         if next.wrapped {
             wrapRevision += 1

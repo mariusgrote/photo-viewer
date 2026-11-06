@@ -73,6 +73,27 @@ final class BrowserModelTests: XCTestCase {
         XCTAssertNil(model.gridSelection.url)
     }
 
+    func testGridDecodesSelectedPhotoAtPhotoViewSizeBeforeItOpens() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let sizes = DecodedSizes()
+        let pipeline = ImagePipeline { url, size in sizes.record(url, size) }
+        let model = BrowserModel(defaults: defaults, imagePipeline: pipeline)
+        let urls = (0..<4).map { URL(fileURLWithPath: "/tmp/predecode-\($0).jpg") }
+        model.photos = urls.map { Photo(url: $0, modifiedAt: nil, capturedAt: nil) }
+        let photoViewSize = DecodeSize(width: 2560, height: 1536)
+        model.photoViewDecodeSize = photoViewSize
+
+        // Moving on quickly decodes only where the selection rests.
+        model.selectPhoto(urls[1])
+        model.selectPhoto(urls[2])
+        for _ in 0..<100 where sizes.all.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(150))
+
+        XCTAssertEqual(sizes.all.map(\.url), [urls[2]])
+        XCTAssertEqual(sizes.all.first?.size, photoViewSize)
+        XCTAssertNotNil(pipeline.cachedImage(for: model.photos[2], size: photoViewSize))
+    }
+
     func testOpeningFoldersPinsAllAndSelectsFirst() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let first = root.appendingPathComponent("first")
@@ -217,5 +238,19 @@ final class BrowserModelTests: XCTestCase {
             if condition() { return }
             try? await Task.sleep(for: .milliseconds(20))
         }
+    }
+}
+
+private final class DecodedSizes: @unchecked Sendable {
+    private let lock = NSLock()
+    private var decoded: [(url: URL, size: DecodeSize)] = []
+    var all: [(url: URL, size: DecodeSize)] { lock.withLock { decoded } }
+
+    func record(_ url: URL, _ size: DecodeSize) -> CGImage? {
+        lock.withLock { decoded.append((url, size)) }
+        let context = CGContext(data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        return context?.makeImage()
     }
 }

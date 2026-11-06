@@ -246,3 +246,119 @@ final class InterfaceBenchmarks: BenchmarkCase {
         return event
     }
 }
+
+/// Opening and stepping through 12-megapixel photos, timed until the photo on screen is the
+/// selected one at full quality. Anything shown before that, a blank view or the blurry grid
+/// thumbnail, counts as waiting. Instant is 0 ms plus a frame.
+final class PhotoViewBenchmarks: BenchmarkCase {
+    /// Selects a photo in the grid, looks at it for a moment, then opens it.
+    func testOpenFromGrid() async throws {
+        let folder = try BenchmarkFixtures.cameraFolder()
+        var index = 0
+        try await benchmark("ui.photoView.openFromGrid", iterations: 5) {
+            let (model, window) = try await makeWindow(showing: folder)
+            defer { window.close() }
+            index = (index + 5) % (model.photos.count - 1)
+            model.moveGridSelection(index)
+            try await settle(milliseconds: 400)
+            return try await measure {
+                model.openSelectedPhoto()
+                try await waitUntilSharp(model, window)
+            }
+        }
+    }
+
+    /// Steps through photos at a browsing pace, 300 ms per photo.
+    func testStepAtBrowsingPace() async throws {
+        let folder = try BenchmarkFixtures.cameraFolder()
+        try await benchmark("ui.photoView.stepBrowsing", iterations: 3) {
+            let (model, window) = try await makeWindow(showing: folder)
+            defer { window.close() }
+            model.openSelectedPhoto()
+            try await waitUntilSharp(model, window)
+            try await settle(milliseconds: 300)
+            var waited = Duration.zero
+            for _ in 0..<12 {
+                let start = ContinuousClock.now
+                model.advance(1)
+                try await waitUntilSharp(model, window)
+                waited += ContinuousClock.now - start
+                try await Task.sleep(until: start + .milliseconds(300))
+            }
+            return waited
+        }
+    }
+
+    /// Holds the right arrow key: a step every 85 ms, macOS's default key repeat. Times how
+    /// long each step showed something other than its photo at full quality, up to the next step.
+    func testHoldArrowKey() async throws {
+        let folder = try BenchmarkFixtures.cameraFolder()
+        try await benchmark("ui.photoView.holdArrowKey", iterations: 3) {
+            let (model, window) = try await makeWindow(showing: folder)
+            defer { window.close() }
+            model.openSelectedPhoto()
+            try await waitUntilSharp(model, window)
+            try await settle(milliseconds: 300)
+            var waited = Duration.zero
+            for _ in 0..<16 {
+                let start = ContinuousClock.now
+                model.advance(1)
+                while !isSharp(model, window), ContinuousClock.now < start + .milliseconds(85) {
+                    try await Task.sleep(for: .milliseconds(1))
+                    drainMainRunLoop()
+                }
+                waited += min(ContinuousClock.now - start, .milliseconds(85))
+                try await Task.sleep(until: start + .milliseconds(85))
+            }
+            return waited
+        }
+    }
+
+    private func makeWindow(showing folder: URL) async throws -> (BrowserModel, NSWindow) {
+        let model = BrowserModel(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)),
+                                 restoreOnLaunch: false, imagePipeline: ImagePipeline())
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: ContentView(model: model, rotation: PhotoRotationController()))
+        model.selectFolder(folder)
+        try await waitUntil { !model.photos.isEmpty && !model.isLoading }
+        window.layoutIfNeeded()
+        drainMainRunLoop()
+        // Let the visible grid thumbnails load, as they would before anyone opens a photo.
+        let visible = model.photos.prefix(12)
+        try await waitUntil {
+            self.drainMainRunLoop()
+            return visible.allSatisfy { model.imagePipeline.cachedImage(for: $0, maxPixel: model.gridThumbnailPixelSize) != nil }
+        }
+        return (model, window)
+    }
+
+    private func settle(milliseconds: Int) async throws {
+        let end = ContinuousClock.now + .milliseconds(milliseconds)
+        while ContinuousClock.now < end {
+            try await Task.sleep(for: .milliseconds(5))
+            drainMainRunLoop()
+        }
+    }
+
+    private func waitUntilSharp(_ model: BrowserModel, _ window: NSWindow) async throws {
+        try await waitUntil {
+            self.drainMainRunLoop()
+            return self.isSharp(model, window)
+        }
+    }
+
+    /// The canvas shows the selected photo, decoded for the photo view rather than the grid.
+    private func isSharp(_ model: BrowserModel, _ window: NSWindow) -> Bool {
+        guard let shown = canvas(in: window.contentView)?.shownPhoto, shown.id == model.selectedURL else { return false }
+        return shown.pixels >= 1024
+    }
+
+    private func canvas(in view: NSView?) -> PhotoCanvasView? {
+        guard let view else { return nil }
+        if let canvas = view as? PhotoCanvasView { return canvas }
+        for subview in view.subviews { if let canvas = canvas(in: subview) { return canvas } }
+        return nil
+    }
+}

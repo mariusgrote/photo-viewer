@@ -13,10 +13,10 @@ struct PhotoViewerView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let maxPixel = displayPixelSize(in: geometry.size)
+            let decodeSize = displayDecodeSize(in: geometry.size)
             let photo = model.selectedPhoto
-            let imageKey = "\(photo?.url.path ?? "")|\(photo.map { "\($0.signature.cacheIdentity)" } ?? "")|\(maxPixel)|\(model.imageRevision)"
-            let visibleImage = photo.flatMap { model.imagePipeline.cachedImage(for: $0, maxPixel: maxPixel) }
+            let imageKey = "\(photo?.url.path ?? "")|\(photo.map { "\($0.signature.cacheIdentity)" } ?? "")|\(decodeSize)|\(model.imageRevision)"
+            let visibleImage = photo.flatMap { model.imagePipeline.cachedImage(for: $0, size: decodeSize) }
                 ?? (loadedKey == imageKey ? image : nil)
             let previewImage = photo.flatMap {
                 model.imagePipeline.cachedImage(for: $0, maxPixel: model.gridThumbnailPixelSize)
@@ -28,7 +28,7 @@ struct PhotoViewerView: View {
                     ZoomablePhotoView(image: image, photoID: photo.url,
                                       actualSize: model.zoomToActualSize,
                                       zoomScale: model.zoomScale,
-                                      isOriginal: maxPixel == 0 && visibleImage != nil,
+                                      isOriginal: decodeSize.isOriginal && visibleImage != nil,
                                       isFullScreen: model.isFullScreen,
                                       onZoom: model.setZoomScale,
                                       onDoubleClick: model.toggleZoom)
@@ -87,10 +87,9 @@ struct PhotoViewerView: View {
             }
             .task(id: "\(imageKey)|\(model.isSingleView)|\(model.isFullScreen)") {
                 guard model.isSingleView || model.isFullScreen, let photo else { return }
-                let nearby = nearbyPhotos()
-                async let current = model.imagePipeline.image(for: photo, maxPixel: maxPixel)
-                let previewPixelSize = maxPixel == 0 ? fitPixelSize(in: geometry.size) : maxPixel
-                model.imagePipeline.prefetch(nearby, maxPixel: previewPixelSize)
+                async let current = model.imagePipeline.image(for: photo, size: decodeSize)
+                let previewSize = decodeSize.isOriginal ? fitSize(in: geometry.size) : decodeSize
+                model.imagePipeline.prefetch(nearbyPhotos(), size: previewSize)
                 let loaded = await current
                 if !Task.isCancelled {
                     loadedKey = imageKey
@@ -101,9 +100,9 @@ struct PhotoViewerView: View {
         }
     }
 
-    private func displayPixelSize(in size: CGSize) -> Int {
-        guard !model.zoomToActualSize && model.zoomScale == 1 else { return 0 }
-        return fitPixelSize(in: size)
+    private func displayDecodeSize(in size: CGSize) -> DecodeSize {
+        guard !model.zoomToActualSize && model.zoomScale == 1 else { return .original }
+        return fitSize(in: size)
     }
 
     private var zoomControls: some View {
@@ -164,18 +163,20 @@ struct PhotoViewerView: View {
         }
     }
 
-    private func fitPixelSize(in size: CGSize) -> Int {
-        let scale = NSScreen.main?.backingScaleFactor ?? 2
-        let pixels = max(size.width, size.height) * scale
-        return max(1024, Int(ceil(pixels / 512) * 512))
+    private func fitSize(in size: CGSize) -> DecodeSize {
+        PhotoViewSizing.fitSize(in: size, isFullScreen: model.isFullScreen)
     }
 
+    /// The photos to decode ahead, nearest first: four in the direction of the last step, then one
+    /// behind for stepping back. Looking further ahead didn't help holding an arrow key: decoding
+    /// was already as fast as the machine allowed, and it only used more memory.
     private func nearbyPhotos() -> [Photo] {
         let photos = model.photos
         guard photos.count > 1 else { return [] }
         let index = model.selectedIndex
+        let direction = model.stepDirection
         var seen: Set<URL> = []
-        return [1, 2, 3, -1].compactMap { offset in
+        return [1, 2, 3, 4, -1].map { $0 * direction }.compactMap { offset in
             let neighbor = photos[(index + offset + photos.count) % photos.count]
             guard neighbor.url != photos[index].url, seen.insert(neighbor.url).inserted else { return nil }
             return neighbor
@@ -190,6 +191,21 @@ struct PhotoViewerView: View {
             try? await Task.sleep(for: .seconds(1.5))
             if overlayRevision == revision { showFullScreenInfo = false }
         }
+    }
+}
+
+/// The size photos are decoded at to fill the photo view at fit. The grid, which has the photo
+/// view's size, uses it to decode the selected photo before it is opened.
+enum PhotoViewSizing {
+    /// The photo view's area inside the canvas's margin, in pixels. Each side is rounded up to 256
+    /// pixels, so resizing the window a little reuses decoded photos, and is at least 1024.
+    static func fitSize(in size: CGSize, isFullScreen: Bool) -> DecodeSize {
+        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        let inset: CGFloat = isFullScreen ? 0 : 12
+        func pixels(_ points: CGFloat) -> Int {
+            max(1024, Int(ceil(max(1, points - 2 * inset) * scale / 256)) * 256)
+        }
+        return DecodeSize(width: pixels(size.width), height: pixels(size.height))
     }
 }
 

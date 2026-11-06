@@ -260,6 +260,10 @@ private struct PhotoGridView: View, Equatable {
                     model.gridColumns = count
                     model.gridThumbnailPixelSize = pixelSize
                 }
+                .onAppear { model.photoViewDecodeSize = PhotoViewSizing.fitSize(in: geometry.size, isFullScreen: false) }
+                .onChange(of: geometry.size) { _, size in
+                    model.photoViewDecodeSize = PhotoViewSizing.fitSize(in: size, isFullScreen: false)
+                }
                 .onChange(of: count) { _, value in model.gridColumns = value }
                 .onChange(of: pixelSize) { _, value in model.gridThumbnailPixelSize = value }
                 .onChange(of: isSingleView) { _, isSingle in

@@ -85,7 +85,44 @@ final class CaptureDateCache: @unchecked Sendable {
     var count: Int { lock.withLock { entries.count } }
 
     func date(at url: URL, signature: FileSignature) -> Date? {
-        let path = url.standardizedFileURL.path
+        date(at: url, signature: signature, path: url.standardizedFileURL.path)
+    }
+
+    /// Returns the capture dates of files in `folder`. Cached dates are looked up in one pass;
+    /// the rest are read several at once, since reading waits on the disk. Standardizes the
+    /// folder once: `standardizedFileURL` reads the disk, and every file in it standardizes to
+    /// the folder's path plus its name.
+    func dates(of photos: [Photo], in folder: URL) -> [Date?] {
+        let folderPath = folder.standardizedFileURL.path
+        let paths = photos.map { Self.path(of: $0.url, in: folderPath) }
+        var dates: [Date?] = Array(repeating: nil, count: photos.count)
+        var unread: [Int] = []
+        lock.withLock {
+            for (index, photo) in photos.enumerated() {
+                if let entry = entries[paths[index]], entry.signature == photo.signature {
+                    dates[index] = entry.date
+                } else {
+                    unread.append(index)
+                }
+            }
+        }
+        guard !unread.isEmpty else { return dates }
+        let read = ConcurrentResults<Date>(count: unread.count)
+        DispatchQueue.concurrentPerform(iterations: unread.count) { position in
+            let index = unread[position]
+            read[position] = date(at: photos[index].url, signature: photos[index].signature, path: paths[index])
+        }
+        for (position, index) in unread.enumerated() { dates[index] = read[position] }
+        return dates
+    }
+
+    /// A file's cache key: its folder's standardized path plus its name. Concatenates native
+    /// strings, since hashing a bridged `NSString` key is several times slower.
+    private static func path(of url: URL, in folderPath: String) -> String {
+        folderPath.hasSuffix("/") ? folderPath + url.lastPathComponent : folderPath + "/" + url.lastPathComponent
+    }
+
+    private func date(at url: URL, signature: FileSignature, path: String) -> Date? {
         if let entry = lock.withLock({ entries[path] }), entry.signature == signature { return entry.date }
         let date = reader(url)
         lock.withLock {
@@ -100,10 +137,10 @@ final class CaptureDateCache: @unchecked Sendable {
         return date
     }
 
-    /// Forgets files in `folder` that a scan no longer found.
+    /// Forgets files in `folder` that a scan no longer found. `urls` must be files directly in it.
     func retain(_ urls: [URL], in folder: URL) {
         let folderPath = folder.standardizedFileURL.path
-        let kept = Set(urls.map { $0.standardizedFileURL.path })
+        let kept = Set(urls.map { Self.path(of: $0, in: folderPath) })
         lock.withLock {
             entries = entries.filter {
                 ($0.key as NSString).deletingLastPathComponent != folderPath || kept.contains($0.key)
@@ -141,12 +178,7 @@ enum PhotoCatalog {
             return Photo(url: url, modifiedAt: values.contentModificationDate, fileSize: values.fileSize, capturedAt: nil)
         }
         if sort == .captureDate {
-            // Reading metadata waits on the disk, so read several files at once.
-            let dates = ConcurrentResults<Date>(count: photos.count)
-            let unread = photos
-            DispatchQueue.concurrentPerform(iterations: unread.count) { index in
-                dates[index] = captureDates.date(at: unread[index].url, signature: unread[index].signature)
-            }
+            let dates = captureDates.dates(of: photos, in: folder)
             photos = photos.enumerated().map { index, photo in
                 Photo(url: photo.url, modifiedAt: photo.modifiedAt, fileSize: photo.fileSize, capturedAt: dates[index])
             }

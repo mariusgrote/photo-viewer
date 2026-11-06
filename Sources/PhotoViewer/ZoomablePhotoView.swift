@@ -167,6 +167,7 @@ final class PhotoCanvasView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        if window?.firstResponder is NSText { window?.makeFirstResponder(nil) }
         if event.clickCount == 2 {
             onDoubleClick?()
             dragPoint = nil

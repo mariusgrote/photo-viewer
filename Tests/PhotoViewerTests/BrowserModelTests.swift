@@ -237,6 +237,42 @@ final class BrowserModelTests: XCTestCase {
         XCTAssertFalse(node.isExpanded)
     }
 
+    func testSelectingTheOpenFolderKeepsItsPhotos() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data().write(to: root.appendingPathComponent("a.jpg"))
+        try Data().write(to: root.appendingPathComponent("b.jpg"))
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = BrowserModel(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)), restoreOnLaunch: false)
+        model.selectFolder(root)
+        await waitUntil { model.folder == root.standardizedFileURL && !model.isLoading }
+        XCTAssertEqual(model.photos.count, 2)
+        let second = model.photos[1].url
+        model.selectPhoto(second)
+
+        // Reopening would clear the selection and select the first photo again.
+        model.selectFolder(root)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(model.selectedURL, second)
+        XCTAssertEqual(model.photos.count, 2)
+    }
+
+    func testCollapsingAFolderWhileItOpensKeepsItCollapsed() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Child"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = BrowserModel(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)), restoreOnLaunch: false)
+        model.pin(root)
+        let node = try XCTUnwrap(model.roots.first)
+        model.toggleExpansion(of: node)
+        // The first click of a double-click opens the folder; the second collapses it.
+        model.selectFolder(root)
+        model.toggleExpansion(of: node)
+        await waitUntil { model.folder == root.standardizedFileURL && !model.isLoading }
+        XCTAssertTrue(model.photos.isEmpty)
+        XCTAssertFalse(node.isExpanded)
+    }
+
     func testSelectingFolderWithPhotosDoesNotExpandIt() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("Child"), withIntermediateDirectories: true)

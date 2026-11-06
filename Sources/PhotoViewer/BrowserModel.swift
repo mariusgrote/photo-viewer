@@ -102,8 +102,18 @@ final class BrowserModel: ObservableObject {
     private var scanRevision = 0
     private var folderSelectionRevision = 0
     private var folderToExpandIfEmpty: URL?
+    /// A folder the user expanded or collapsed while it was being opened. Its auto-expansion is
+    /// skipped so it doesn't undo their choice.
+    private var folderExpandedByUser: URL?
     private var wrapRevision = 0
     var onPinnedFoldersChanged: (([URL]) -> Void)?
+
+    /// Expands or collapses a folder in the tree at the user's request.
+    func toggleExpansion(of node: FolderNode) {
+        folderExpandedByUser = node.url
+        if folderToExpandIfEmpty == node.url { folderToExpandIfEmpty = nil }
+        node.toggleExpansion()
+    }
 
     /// Each photo's position in `photos`, so selection lookups stay fast in large folders.
     private var photoIndex: [URL: Int] = [:]
@@ -201,6 +211,13 @@ final class BrowserModel: ObservableObject {
         let normalized = url.standardizedFileURL
         folderSelectionRevision += 1
         let revision = folderSelectionRevision
+        // The open folder stays as it is: rescanning would empty and refill the grid. Refresh
+        // Folder rescans on request. Bumping the revision above still drops a pending selection.
+        if normalized == folder, !restoring {
+            isSingleView = false
+            return
+        }
+        folderExpandedByUser = nil
         Task.detached(priority: .userInitiated) {
             let available = FolderNode.isDirectory(normalized)
             await MainActor.run {
@@ -212,7 +229,7 @@ final class BrowserModel: ObservableObject {
     }
 
     private func activateFolder(_ normalized: URL, restoring: Bool) {
-        folderToExpandIfEmpty = restoring ? nil : normalized
+        folderToExpandIfEmpty = restoring || folderExpandedByUser == normalized ? nil : normalized
         folder = normalized
         defaults.set(normalized.path, forKey: "lastFolder")
         errorMessage = nil

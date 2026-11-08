@@ -79,6 +79,7 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
             if host == nil { window.cascadeTopLeft(from: previous.frame.origin) }
         }
         let session = BrowserSession(window: window, model: model)
+        model.undoManager = window.undoManager
         window.contentView = NSHostingView(rootView: ContentView(model: model, rotation: session.rotation))
         window.delegate = self
         session.titleSubscription = model.$folder.sink { [weak window] folder in
@@ -172,14 +173,22 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
 
         let editItem = NSMenuItem()
         let editMenu = NSMenu(title: "Edit")
+        // Undo and Redo go to the window, which holds both the filter field's typing and the
+        // moves and copies made by drops and Paste, as in Finder.
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+            .keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(.separator())
         // Cut and Select All serve the folder filter field. Copy also copies the selected photo,
-        // and Paste copies files copied in Finder into the open folder.
+        // and Paste copies files copied in Finder into the open folder; ⌥ moves them (Finder).
         editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         addItem("Copy", to: editMenu, action: #selector(copySelection), key: "c", modifiers: [.command])
         let copyPath = addItem("Copy as Pathname", to: editMenu, action: #selector(copySelectedPathname),
                                key: "c", modifiers: [.command, .option])
         copyPath.isAlternate = true
         addItem("Paste", to: editMenu, action: #selector(pasteItems(_:)), key: "v", modifiers: [.command])
+        addItem("Move Item Here", to: editMenu, action: #selector(moveItemsHere), key: "v",
+                modifiers: [.command, .option]).isAlternate = true
         editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = editMenu
         main.addItem(editItem)
@@ -314,6 +323,9 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
         case #selector(pasteItems(_:)):
             return activeSession.window.firstResponder is NSText
                 || (model.folder != nil && PhotoFileTransfer.hasFileURLs(on: .general))
+        case #selector(moveItemsHere):
+            return !(activeSession.window.firstResponder is NSText)
+                && model.folder != nil && PhotoFileTransfer.hasFileURLs(on: .general)
         case #selector(rotateLeft), #selector(rotateRight):
             guard let url = model.selectedURL else { return false }
             return !activeSession.rotation.isRotating && PhotoRotation.mayBeRotatable(url)
@@ -484,7 +496,12 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
         if window.firstResponder is NSText {
             NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: sender)
         } else if let folder = model.folder {
-            model.addPhotos(PhotoFileTransfer.fileURLs(on: .general), to: folder)
+            model.transferPhotos(PhotoFileTransfer.fileURLs(on: .general), to: folder, mode: .copy)
+        }
+    }
+    @objc private func moveItemsHere() {
+        if let folder = model.folder {
+            model.transferPhotos(PhotoFileTransfer.fileURLs(on: .general), to: folder, mode: .move)
         }
     }
     @objc private func copySelectedPathname() {

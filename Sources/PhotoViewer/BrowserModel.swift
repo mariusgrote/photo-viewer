@@ -201,29 +201,54 @@ final class BrowserModel: ObservableObject {
         return nil
     }
 
-    /// Copies the photos among `urls` into `folder`, as a drop or Paste does. Files that are not
-    /// photos, or are already in the folder, are left out. When `folder` is open, the first copy
-    /// is selected.
-    func addPhotos(_ urls: [URL], to folder: URL) {
+    /// The window's undo manager, which file changes register with, so ⌘Z undoes them as in Finder.
+    weak var undoManager: UndoManager?
+
+    /// Moves or copies the photos among `urls` into `folder`, as a drop or Paste does. Files that
+    /// are not photos, or are already in the folder, are left out. When `folder` is open, the
+    /// first photo added is selected.
+    func transferPhotos(_ urls: [URL], to folder: URL, mode: TransferMode) {
         Task {
-            let result = await Task.detached(priority: .userInitiated) {
-                PhotoFileTransfer.copy(urls, into: folder)
+            let outcome = await Task.detached(priority: .userInitiated) {
+                PhotoFileTransfer.transfer(urls, into: folder, mode: mode)
             }.value
-            if let message = Self.message(for: result, sourceCount: urls.count) { errorMessage = message }
-            if let first = result.copied.first, folder.standardizedFileURL == self.folder {
+            if let message = Self.message(for: outcome, sources: urls) { errorMessage = message }
+            let moved = outcome.done.allSatisfy { if case .move = $0 { true } else { false } }
+            registerUndo(outcome.undo, actionName: moved ? "Move" : "Copy")
+            if let first = outcome.done.first?.result, folder.standardizedFileURL == self.folder {
                 refresh(selecting: first.lastPathComponent)
             }
         }
     }
 
-    nonisolated static func message(for result: PhotoFileTransfer.Result, sourceCount: Int) -> String? {
-        if !result.failures.isEmpty {
-            return "Some photos were not copied.\n" + result.failures.joined(separator: "\n")
+    nonisolated static func message(for outcome: PhotoFileTransfer.Outcome, sources: [URL]) -> String? {
+        if !outcome.failures.isEmpty {
+            return "Some photos were not moved or copied.\n" + outcome.failures.joined(separator: "\n")
         }
-        if result.copied.isEmpty, !result.skipped.contains(where: PhotoFileTransfer.isPhoto) {
-            return sourceCount == 1 ? "Only photos can be added to a folder here." : "None of these files are photos."
+        if outcome.done.isEmpty, !sources.contains(where: PhotoFileTransfer.isPhoto) {
+            return sources.count == 1 ? "Only photos can be added to a folder here." : "None of these files are photos."
         }
         return nil
+    }
+
+    /// Registers the steps that undo a file change. Undoing registers the steps that redo it.
+    private func registerUndo(_ steps: [FileStep], actionName: String) {
+        guard !steps.isEmpty, let undoManager else { return }
+        undoManager.registerUndo(withTarget: self) { model in
+            MainActor.assumeIsolated { model.performFileSteps(steps, actionName: actionName) }
+        }
+        undoManager.setActionName(actionName)
+    }
+
+    /// Runs undo or redo steps on the main thread: the opposite steps must register while the undo
+    /// manager is undoing, or it would take them for a new change. They are moves and trashing,
+    /// which are quick, except moving back across volumes.
+    private func performFileSteps(_ steps: [FileStep], actionName: String) {
+        let outcome = PhotoFileTransfer.perform(steps)
+        if !outcome.failures.isEmpty {
+            errorMessage = "Some files could not be put back.\n" + outcome.failures.joined(separator: "\n")
+        }
+        registerUndo(outcome.undo, actionName: actionName)
     }
 
     /// Pins the folders among `urls`, as dropping them on the sidebar does.

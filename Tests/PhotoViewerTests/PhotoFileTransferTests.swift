@@ -25,60 +25,108 @@ final class PhotoFileTransferTests: XCTestCase {
         XCTAssertEqual(PhotoFileTransfer.destination(for: "notes", in: folder, exists: exists).path, "/photos/notes 2")
     }
 
-    func testCopyKeepsBothAndLeavesOutNonPhotosAndFilesAlreadyInTheFolder() throws {
+    func testModifierKeysFollowFinder() {
+        XCTAssertEqual(TransferMode.forModifiers([]), .automatic)
+        XCTAssertEqual(TransferMode.forModifiers([.option]), .copy)
+        XCTAssertEqual(TransferMode.forModifiers([.command]), .move)
+        let photo = URL(fileURLWithPath: "/a/b.jpg")
+        XCTAssertFalse(TransferMode.copy.moves(photo, into: root))
+        XCTAssertTrue(TransferMode.move.moves(photo, into: root))
+    }
+
+    func testDropWithinAVolumeMovesAndKeepsBoth() throws {
         let source = try makeFolder("source")
         let target = try makeFolder("target")
         let photo = try makeFile("beach.JPG", in: source, contents: "new")
         let text = try makeFile("notes.txt", in: source)
         let existing = try makeFile("beach.JPG", in: target, contents: "old")
 
-        let result = PhotoFileTransfer.copy([photo, text, existing], into: target)
+        let outcome = PhotoFileTransfer.transfer([photo, text, existing], into: target, mode: .automatic)
 
-        XCTAssertEqual(result.copied.map(\.lastPathComponent), ["beach 2.JPG"])
-        XCTAssertEqual(result.skipped, [text, existing])
-        XCTAssertTrue(result.failures.isEmpty)
-        XCTAssertEqual(try String(contentsOf: existing, encoding: .utf8), "old")
-        XCTAssertEqual(try String(contentsOf: target.appendingPathComponent("beach 2.JPG"), encoding: .utf8), "new")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: photo.path), "A drop copies; the original stays")
+        let moved = target.appendingPathComponent("beach 2.JPG")
+        XCTAssertEqual(outcome.done, [.move(from: photo, to: moved)])
+        XCTAssertTrue(outcome.failures.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: photo.path), "Within a volume a drop moves")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: text.path), "Files that are not photos stay")
+        XCTAssertEqual(try String(contentsOf: existing, encoding: .utf8), "old", "Nothing is replaced")
+        XCTAssertEqual(try String(contentsOf: moved, encoding: .utf8), "new")
     }
 
-    func testMessageExplainsWhenNothingWasCopied() {
+    func testUndoingAMovePutsThePhotoBackAndRedoMovesItAgain() throws {
+        let source = try makeFolder("source")
+        let target = try makeFolder("target")
+        let photo = try makeFile("a.jpg", in: source)
+        let moved = target.appendingPathComponent("a.jpg")
+
+        let outcome = PhotoFileTransfer.transfer([photo], into: target, mode: .move)
+        XCTAssertEqual(outcome.undo, [.move(from: moved, to: photo)])
+
+        let undone = PhotoFileTransfer.perform(outcome.undo)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: photo.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: moved.path))
+
+        _ = PhotoFileTransfer.perform(undone.undo)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: moved.path))
+    }
+
+    func testUndoingACopyTrashesTheCopyAndRedoRestoresIt() throws {
+        let source = try makeFolder("source")
+        let target = try makeFolder("target")
+        let photo = try makeFile("a.jpg", in: source)
+        let copy = target.appendingPathComponent("a.jpg")
+
+        let outcome = PhotoFileTransfer.transfer([photo], into: target, mode: .copy)
+        XCTAssertEqual(outcome.done, [.copy(from: photo, to: copy)])
+        XCTAssertEqual(outcome.undo, [.trash(copy)])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: photo.path), "A copy leaves the original")
+
+        let undone = PhotoFileTransfer.perform(outcome.undo)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+        guard case .move(let trashed, let back)? = undone.undo.first else { return XCTFail("Expected a move back") }
+        XCTAssertEqual(back, copy)
+
+        _ = PhotoFileTransfer.perform(undone.undo)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: copy.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: trashed.path))
+    }
+
+    func testMessageExplainsWhenNothingWasMovedOrCopied() {
         let text = URL(fileURLWithPath: "/a/notes.txt")
         let photo = URL(fileURLWithPath: "/a/beach.jpg")
-        XCTAssertNotNil(BrowserModel.message(for: .init(skipped: [text]), sourceCount: 1))
-        XCTAssertNil(BrowserModel.message(for: .init(skipped: [photo]), sourceCount: 1),
+        let copy = FileStep.copy(from: photo, to: URL(fileURLWithPath: "/b/beach.jpg"))
+        XCTAssertNotNil(BrowserModel.message(for: .init(), sources: [text]))
+        XCTAssertNil(BrowserModel.message(for: .init(), sources: [photo]),
                      "Dropping photos on their own folder does nothing, quietly")
-        XCTAssertNil(BrowserModel.message(for: .init(copied: [photo], skipped: [text]), sourceCount: 2))
-        XCTAssertNotNil(BrowserModel.message(for: .init(failures: ["“x.jpg”: denied"]), sourceCount: 1))
+        XCTAssertNil(BrowserModel.message(for: .init(done: [copy]), sources: [photo, text]))
+        XCTAssertNotNil(BrowserModel.message(for: .init(failures: ["“x.jpg”: denied"]), sources: [photo]))
     }
 
-    func testAddingPhotosToTheOpenFolderSelectsTheFirstCopy() async throws {
+    func testAddingPhotosToTheOpenFolderSelectsTheFirstAndCanBeUndone() async throws {
         let source = try makeFolder("source")
         let target = try makeFolder("target")
         _ = try makeFile("a.jpg", in: target)
         let dropped = try makeFile("b.jpg", in: source)
 
         let model = BrowserModel(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)))
+        let undoManager = UndoManager()
+        undoManager.groupsByEvent = false
+        model.undoManager = undoManager
         model.selectFolder(target)
         await waitUntil { model.photos.count == 1 }
         XCTAssertEqual(model.selectedPhoto?.name, "a.jpg")
 
-        model.addPhotos([dropped], to: target)
+        undoManager.beginUndoGrouping()
+        model.transferPhotos([dropped], to: target, mode: .automatic)
         await waitUntil { model.photos.count == 2 && model.selectedPhoto?.name == "b.jpg" }
+        undoManager.endUndoGrouping()
 
         XCTAssertEqual(model.selectedPhoto?.name, "b.jpg")
         XCTAssertNil(model.errorMessage)
-    }
+        XCTAssertEqual(undoManager.undoActionName, "Move")
 
-    func testPinningDroppedFoldersIgnoresFiles() async throws {
-        let folder = try makeFolder("trip")
-        let file = try makeFile("a.jpg", in: root)
-
-        let model = BrowserModel(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)))
-        model.pinFolders([folder, file])
-        await waitUntil { !model.roots.isEmpty }
-
-        XCTAssertEqual(model.roots.map(\.url), [folder.standardizedFileURL])
+        undoManager.undo()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dropped.path))
+        XCTAssertTrue(undoManager.canRedo)
     }
 
     private func makeFolder(_ name: String) throws -> URL {

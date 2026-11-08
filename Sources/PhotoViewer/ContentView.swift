@@ -124,8 +124,8 @@ struct ContentView: View {
     @ViewBuilder private var folderContent: some View {
         if let folder = model.folder {
             content
-                .fileDropTarget(into: folder, isTargeted: $isDropTargeted) { urls in
-                    model.addPhotos(urls, to: folder)
+                .fileDropTarget(into: folder, isTargeted: $isDropTargeted) { urls, mode in
+                    model.transferPhotos(urls, to: folder, mode: mode)
                 }
                 .overlay {
                     if isDropTargeted {
@@ -150,7 +150,7 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if model.photos.isEmpty {
             ContentUnavailableView("No photos in this folder", systemImage: "photo", description:
-                Text("Select another folder in the sidebar, or drag photos here to copy them in."))
+                Text("Select another folder in the sidebar, or drag photos here."))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
                 .contextMenu { FolderContextMenu(model: model) }
@@ -213,7 +213,8 @@ struct ContentView: View {
                 shortcut("Full screen", "⌃⌘F / F")
                 shortcut("Rotate left / right", "⌘L / ⌘R")
                 shortcut("Copy photo / as pathname", "⌘C / ⌥⌘C")
-                shortcut("Paste photos into folder", "⌘V")
+                shortcut("Paste / move photos into folder", "⌘V / ⌥⌘V")
+                shortcut("Undo / redo moving or copying", "⌘Z / ⇧⌘Z")
                 shortcut("Refresh folder", "⇧⌘R")
                 shortcut("Show selection in Finder", "⌘⇧F")
                 shortcut("Shortcuts", "?")
@@ -381,7 +382,7 @@ private struct ThumbnailCell: View, Equatable {
         // instead of typing into the field.
         .onTapGesture(count: 2) { endTextEditing(); onOpen() }
         .onTapGesture(count: 1) { endTextEditing(); onSelect() }
-        .fileDragSource(photo.url, image: { displayedImage }, onStart: onSelect)
+        .fileDragSource(photo.url, allowsMove: true, image: { displayedImage }, onStart: onSelect)
         .task(id: "\(content)|\(pixelSize)") {
             if imageContent != content { image = nil }
             let loaded = await pipeline.image(for: photo, maxPixel: pixelSize)

@@ -105,6 +105,8 @@ final class BrowserModel: ObservableObject {
     /// A folder the user expanded or collapsed while it was being opened. Its auto-expansion is
     /// skipped so it doesn't undo their choice.
     private var folderExpandedByUser: URL?
+    /// Whether the open folder's last scan failed, so selecting it again retries.
+    private var scanFailed = false
     private var wrapRevision = 0
     var onPinnedFoldersChanged: (([URL]) -> Void)?
 
@@ -213,8 +215,18 @@ final class BrowserModel: ObservableObject {
         let revision = folderSelectionRevision
         // The open folder stays as it is: rescanning would empty and refill the grid. Refresh
         // Folder rescans on request. Bumping the revision above still drops a pending selection.
+        // Selecting it again still says when it has gone, and retries a scan that failed.
         if normalized == folder, !restoring {
             isSingleView = false
+            let retry = scanFailed
+            Task.detached(priority: .userInitiated) {
+                let available = FolderNode.isDirectory(normalized)
+                await MainActor.run {
+                    guard self.folderSelectionRevision == revision, self.folder == normalized else { return }
+                    if !available { self.errorMessage = "This folder is not available." }
+                    else if retry { self.refresh() }
+                }
+            }
             return
         }
         folderExpandedByUser = nil
@@ -295,6 +307,7 @@ final class BrowserModel: ObservableObject {
             self.isLoading = false
             switch result {
             case .success(let photos):
+                self.scanFailed = false
                 if self.folderToExpandIfEmpty == folder {
                     self.folderToExpandIfEmpty = nil
                     if photos.isEmpty { self.roots.forEach { $0.expandFolder(folder) } }
@@ -313,6 +326,7 @@ final class BrowserModel: ObservableObject {
                 self.loadSelectedCaptureDate()
                 self.savePosition()
             case .failure(let error):
+                self.scanFailed = true
                 self.folderToExpandIfEmpty = nil
                 self.errorMessage = error.localizedDescription
                 self.photos = []

@@ -257,6 +257,41 @@ final class BrowserModelTests: XCTestCase {
         XCTAssertEqual(model.photos.count, 2)
     }
 
+    func testSelectingTheOpenFolderAgainRetriesAFailedScan() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data().write(to: root.appendingPathComponent("a.jpg"))
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let model = BrowserModel(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)), restoreOnLaunch: false)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: root.path)
+        model.selectFolder(root)
+        await waitUntil { model.errorMessage != nil }
+        XCTAssertTrue(model.photos.isEmpty)
+
+        model.errorMessage = nil
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+        model.selectFolder(root)
+        await waitUntil { model.photos.count == 1 }
+        XCTAssertEqual(model.photos.count, 1)
+        XCTAssertNil(model.errorMessage)
+    }
+
+    func testSelectingTheOpenFolderAgainSaysWhenItHasGone() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let model = BrowserModel(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)), restoreOnLaunch: false)
+        model.selectFolder(root)
+        await waitUntil { model.folder == root.standardizedFileURL && !model.isLoading }
+
+        try FileManager.default.removeItem(at: root)
+        model.selectFolder(root)
+        await waitUntil { model.errorMessage != nil }
+        XCTAssertEqual(model.errorMessage, "This folder is not available.")
+    }
+
     func testCollapsingAFolderWhileItOpensKeepsItCollapsed() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("Child"), withIntermediateDirectories: true)

@@ -222,6 +222,13 @@ private final class DropPlanCache {
     static let shared = DropPlanCache()
     private var key: (changeCount: Int, folder: URL?, mode: TransferMode)?
     private var operation: DropOperation = .copy
+    /// The drag last dropped. SwiftUI can still report it over a target after the drop, which must
+    /// not light the target up again.
+    private var droppedChangeCount: Int?
+
+    var isDropped: Bool { droppedChangeCount == NSPasteboard(name: .drag).changeCount }
+
+    func markDropped() { droppedChangeCount = NSPasteboard(name: .drag).changeCount }
 
     func operation(into folder: URL?) -> DropOperation {
         let pasteboard = NSPasteboard(name: .drag)
@@ -251,17 +258,18 @@ private struct FileDropDelegate: DropDelegate {
 
     func validateDrop(info: DropInfo) -> Bool { info.hasItemsConforming(to: [.fileURL]) }
 
-    func dropEntered(info: DropInfo) { isTargeted = operation != .forbidden }
+    // Only entering and leaving change the highlight: whether a drop is allowed depends on the
+    // files and the folder, not on the modifier keys, so it can't change while the drag is over.
+    func dropEntered(info: DropInfo) {
+        isTargeted = operation != .forbidden && !MainActor.assumeIsolated { DropPlanCache.shared.isDropped }
+    }
     func dropExited(info: DropInfo) { isTargeted = false }
 
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        let operation = operation
-        isTargeted = operation != .forbidden
-        return DropProposal(operation: operation)
-    }
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: operation) }
 
     func performDrop(info: DropInfo) -> Bool {
         isTargeted = false
+        MainActor.assumeIsolated { DropPlanCache.shared.markDropped() }
         guard operation != .forbidden else { return false }
         let urls = MainActor.assumeIsolated { PhotoFileTransfer.fileURLs(on: NSPasteboard(name: .drag)) }
         guard !urls.isEmpty else { return false }

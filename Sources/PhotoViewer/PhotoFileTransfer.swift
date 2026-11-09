@@ -3,7 +3,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// Whether files dropped or pasted into a folder are moved or copied. Finder's rules: within a
-/// volume a drop moves and across volumes it copies; Option copies and Command moves.
+/// volume a drop moves and across volumes it copies; Option copies and Command moves. A file whose
+/// folder can't be written to, such as on a read-only share, is copied, as Finder does.
 enum TransferMode: Equatable, Sendable {
     case automatic, copy, move
 
@@ -19,7 +20,9 @@ enum TransferMode: Equatable, Sendable {
         switch self {
         case .copy: false
         case .move: true
-        case .automatic: PhotoFileTransfer.isOnSameVolume(source, folder)
+        case .automatic:
+            PhotoFileTransfer.isOnSameVolume(source, folder)
+                && FileManager.default.isWritableFile(atPath: source.deletingLastPathComponent().path)
         }
     }
 }
@@ -107,17 +110,33 @@ enum PhotoFileTransfer {
         }
     }
 
+    /// Where a duplicate of a file in `folder` goes, named as Finder's Duplicate and Paste do:
+    /// “name copy.jpg”, then “name copy 2.jpg”.
+    nonisolated static func duplicateDestination(for name: String, in folder: URL,
+                                                 exists: (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path) }) -> URL {
+        let ext = (name as NSString).pathExtension
+        let base = (name as NSString).deletingPathExtension + " copy"
+        return destination(for: ext.isEmpty ? base : "\(base).\(ext)", in: folder, exists: exists)
+    }
+
     /// The photos among `sources` that a drop into `folder` would act on: not other files, and not
     /// photos already in the folder.
     nonisolated static func transferable(_ sources: [URL], into folder: URL) -> [URL] {
         sources.filter { isPhoto($0) && !isInFolder($0, folder) }
     }
 
-    /// Moves or copies the photos among `sources` into `folder`. Reads and writes the disk, so
-    /// call it off the main thread.
+    /// Moves or copies the photos among `sources` into `folder`. Copying a photo already in the
+    /// folder, as pasting it back does, duplicates it; moving it there does nothing. Reads and
+    /// writes the disk, so call it off the main thread.
     nonisolated static func transfer(_ sources: [URL], into folder: URL, mode: TransferMode) -> Outcome {
         var outcome = Outcome()
-        for source in transferable(sources, into: folder) {
+        for source in sources where isPhoto(source) {
+            if isInFolder(source, folder) {
+                guard mode == .copy else { continue }
+                run(.copy(from: source, to: duplicateDestination(for: source.lastPathComponent, in: folder)),
+                    into: &outcome)
+                continue
+            }
             let destination = destination(for: source.lastPathComponent, in: folder)
             let step: FileStep = mode.moves(source, into: folder)
                 ? .move(from: source, to: destination) : .copy(from: source, to: destination)
@@ -163,6 +182,7 @@ final class FileDragSource: NSObject, NSDraggingSource {
 
     private(set) var isDragging = false
     private var allowsMove = false
+    private var url: URL?
 
     /// Starts a drag with the mouse event being handled. Call it from a drag gesture.
     func begin(_ url: URL, image: NSImage?, allowsMove: Bool) {
@@ -177,6 +197,7 @@ final class FileDragSource: NSObject, NSDraggingSource {
                                      width: size.width, height: size.height), contents: icon)
         isDragging = true
         self.allowsMove = allowsMove
+        self.url = url
         view.beginDraggingSession(with: [item], event: event, source: self)
     }
 
@@ -191,7 +212,18 @@ final class FileDragSource: NSObject, NSDraggingSource {
 
     nonisolated func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint,
                                      operation: NSDragOperation) {
-        MainActor.assumeIsolated { isDragging = false }
+        let url = MainActor.assumeIsolated {
+            isDragging = false
+            defer { self.url = nil }
+            return self.url
+        }
+        // Dropping on the Trash reports `.delete` and leaves deleting to the source. Trash the
+        // photo unless the Dock already has.
+        guard operation == .delete, let url else { return }
+        Task.detached(priority: .userInitiated) {
+            guard FileManager.default.fileExists(atPath: url.path) else { return }
+            try? FileManager.default.trashItem(at: url, resultingItemURL: nil)
+        }
     }
 }
 
@@ -207,11 +239,36 @@ extension View {
     }
 
     /// Accepts files dropped from Finder or other windows, highlighting the view while a drag is
-    /// over it. With a `folder`, photos are moved or copied into it, and the cursor shows which;
-    /// without one, the drop only reads the files, as pinning folders does.
-    func fileDropTarget(into folder: URL?, isTargeted: Binding<Bool>,
+    /// over it, and refusing drags it can't take, such as folders dragged onto a folder.
+    func fileDropTarget(_ destination: FileDropDestination, isTargeted: Binding<Bool>,
                         perform: @escaping ([URL], TransferMode) -> Void) -> some View {
-        onDrop(of: [.fileURL], delegate: FileDropDelegate(folder: folder, isTargeted: isTargeted, perform: perform))
+        onDrop(of: [.fileURL], delegate: FileDropDelegate(destination: destination, isTargeted: isTargeted,
+                                                          perform: perform))
+    }
+}
+
+/// What a drop target does with the files dropped on it.
+enum FileDropDestination: Equatable, Sendable {
+    /// Moves or copies the photos into the folder; the cursor shows which.
+    case folder(URL)
+    /// Pins the folders, as the sidebar's background does.
+    case pinning
+    /// Takes nothing, as a folder that isn't available.
+    case nothing
+
+    /// What a drop of `urls` would do. Reads the disk.
+    nonisolated func operation(for urls: [URL], mode: TransferMode) -> DropOperation {
+        switch self {
+        case .nothing:
+            return .forbidden
+        case .pinning:
+            return urls.contains(where: FolderNode.isDirectory) ? .copy : .forbidden
+        case .folder(let folder):
+            let photos = urls.filter(PhotoFileTransfer.isPhoto)
+            // No photos, or only photos already in the folder: dropping them would do nothing.
+            if PhotoFileTransfer.transferable(photos, into: folder).isEmpty { return .forbidden }
+            return photos.allSatisfy { mode.moves($0, into: folder) } ? .move : .copy
+        }
     }
 }
 
@@ -220,7 +277,7 @@ extension View {
 @MainActor
 private final class DropPlanCache {
     static let shared = DropPlanCache()
-    private var key: (changeCount: Int, folder: URL?, mode: TransferMode)?
+    private var key: (changeCount: Int, destination: FileDropDestination, mode: TransferMode)?
     private var operation: DropOperation = .copy
     /// The drag last dropped. SwiftUI can still report it over a target after the drop, which must
     /// not light the target up again.
@@ -230,29 +287,20 @@ private final class DropPlanCache {
 
     func markDropped() { droppedChangeCount = NSPasteboard(name: .drag).changeCount }
 
-    func operation(into folder: URL?) -> DropOperation {
+    func operation(into destination: FileDropDestination) -> DropOperation {
         let pasteboard = NSPasteboard(name: .drag)
         let mode = TransferMode.forCurrentModifiers
-        if let key, key.changeCount == pasteboard.changeCount, key.folder == folder, key.mode == mode {
+        if let key, key.changeCount == pasteboard.changeCount, key.destination == destination, key.mode == mode {
             return operation
         }
-        key = (pasteboard.changeCount, folder, mode)
-        operation = Self.plan(PhotoFileTransfer.fileURLs(on: pasteboard), into: folder, mode: mode)
+        key = (pasteboard.changeCount, destination, mode)
+        operation = destination.operation(for: PhotoFileTransfer.fileURLs(on: pasteboard), mode: mode)
         return operation
-    }
-
-    private static func plan(_ urls: [URL], into folder: URL?, mode: TransferMode) -> DropOperation {
-        guard let folder else { return .copy }
-        let photos = urls.filter(PhotoFileTransfer.isPhoto)
-        // Photos already in the folder: dropping them there would do nothing.
-        if !photos.isEmpty, PhotoFileTransfer.transferable(photos, into: folder).isEmpty { return .forbidden }
-        if !photos.isEmpty, photos.allSatisfy({ mode.moves($0, into: folder) }) { return .move }
-        return .copy
     }
 }
 
 private struct FileDropDelegate: DropDelegate {
-    let folder: URL?
+    let destination: FileDropDestination
     @Binding var isTargeted: Bool
     let perform: ([URL], TransferMode) -> Void
 
@@ -278,6 +326,6 @@ private struct FileDropDelegate: DropDelegate {
     }
 
     private var operation: DropOperation {
-        MainActor.assumeIsolated { DropPlanCache.shared.operation(into: folder) }
+        MainActor.assumeIsolated { DropPlanCache.shared.operation(into: destination) }
     }
 }

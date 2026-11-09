@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import XCTest
 @testable import PhotoViewer
 
@@ -99,6 +100,62 @@ final class PhotoFileTransferTests: XCTestCase {
                      "Dropping photos on their own folder does nothing, quietly")
         XCTAssertNil(BrowserModel.message(for: .init(done: [copy]), sources: [photo, text]))
         XCTAssertNotNil(BrowserModel.message(for: .init(failures: ["“x.jpg”: denied"]), sources: [photo]))
+    }
+
+    func testDuplicateDestinationIsNamedAsFinderDuplicates() {
+        let folder = URL(fileURLWithPath: "/photos")
+        let taken: Set<String> = ["/photos/IMG.jpg", "/photos/IMG copy.jpg"]
+        let exists: (URL) -> Bool = { taken.contains($0.path) }
+        XCTAssertEqual(PhotoFileTransfer.duplicateDestination(for: "IMG.jpg", in: folder, exists: exists).path,
+                       "/photos/IMG copy 2.jpg")
+        XCTAssertEqual(PhotoFileTransfer.duplicateDestination(for: "notes", in: folder, exists: exists).path,
+                       "/photos/notes copy")
+    }
+
+    func testPastingAPhotoIntoItsOwnFolderDuplicatesItAndMovingDoesNothing() throws {
+        let folder = try makeFolder("folder")
+        let photo = try makeFile("a.jpg", in: folder, contents: "a")
+
+        XCTAssertEqual(PhotoFileTransfer.transfer([photo], into: folder, mode: .move), .init())
+        let outcome = PhotoFileTransfer.transfer([photo], into: folder, mode: .copy)
+
+        let duplicate = folder.appendingPathComponent("a copy.jpg")
+        XCTAssertEqual(outcome.done, [.copy(from: photo, to: duplicate)])
+        XCTAssertEqual(outcome.undo, [.trash(duplicate)])
+        XCTAssertEqual(try String(contentsOf: duplicate, encoding: .utf8), "a")
+    }
+
+    func testAFileThatCannotBeTakenFromItsFolderIsCopied() throws {
+        let source = try makeFolder("locked")
+        let target = try makeFolder("target")
+        let photo = try makeFile("a.jpg", in: source)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: source.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: source.path) }
+
+        XCTAssertFalse(TransferMode.automatic.moves(photo, into: target))
+        XCTAssertTrue(TransferMode.automatic.moves(try makeFile("b.jpg", in: target), into: root))
+        let outcome = PhotoFileTransfer.transfer([photo], into: target, mode: .automatic)
+        XCTAssertEqual(outcome.done, [.copy(from: photo, to: target.appendingPathComponent("a.jpg"))])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: photo.path))
+    }
+
+    func testDropTargetsRefuseWhatTheyCannotTake() throws {
+        let folder = try makeFolder("folder")
+        let other = try makeFolder("other")
+        let inside = try makeFile("in.jpg", in: folder)
+        let outside = try makeFile("out.jpg", in: other)
+        let text = try makeFile("notes.txt", in: other)
+
+        let into = FileDropDestination.folder(folder)
+        XCTAssertEqual(into.operation(for: [outside], mode: .automatic), .move)
+        XCTAssertEqual(into.operation(for: [outside], mode: .copy), .copy)
+        XCTAssertEqual(into.operation(for: [inside], mode: .automatic), .forbidden, "Already in the folder")
+        XCTAssertEqual(into.operation(for: [other], mode: .automatic), .forbidden, "A folder takes only photos")
+        XCTAssertEqual(into.operation(for: [text], mode: .automatic), .forbidden)
+
+        XCTAssertEqual(FileDropDestination.pinning.operation(for: [other, outside], mode: .automatic), .copy)
+        XCTAssertEqual(FileDropDestination.pinning.operation(for: [outside], mode: .automatic), .forbidden)
+        XCTAssertEqual(FileDropDestination.nothing.operation(for: [outside], mode: .automatic), .forbidden)
     }
 
     func testAddingPhotosToTheOpenFolderSelectsTheFirstAndCanBeUndone() async throws {

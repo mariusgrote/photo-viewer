@@ -124,7 +124,7 @@ struct ContentView: View {
     @ViewBuilder private var folderContent: some View {
         if let folder = model.folder {
             content
-                .fileDropTarget(into: folder, isTargeted: $isDropTargeted) { urls, mode in
+                .fileDropTarget(.folder(folder), isTargeted: $isDropTargeted) { urls, mode in
                     model.transferPhotos(urls, to: folder, mode: mode)
                 }
                 .overlay {

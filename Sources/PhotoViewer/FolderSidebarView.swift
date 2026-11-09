@@ -183,7 +183,7 @@ struct FolderSidebarView: View {
         }
         .background(Color(nsColor: .controlBackgroundColor))
         // Folders dropped between rows are pinned, as in Finder's sidebar. Rows take their own drops.
-        .fileDropTarget(into: nil, isTargeted: $isDropTargeted) { urls, _ in model.pinFolders(urls) }
+        .fileDropTarget(.pinning, isTargeted: $isDropTargeted) { urls, _ in model.pinFolders(urls) }
         .overlay {
             if isDropTargeted {
                 Rectangle().strokeBorder(Color.accentColor, lineWidth: 2).allowsHitTesting(false)
@@ -363,14 +363,10 @@ private struct FolderTreeRow: View {
                         RoundedRectangle(cornerRadius: 5).strokeBorder(Color.accentColor, lineWidth: 2)
                     }
                 }
-                .fileDropTarget(into: node.isAvailable ? node.url : nil, isTargeted: $isDropTargeted) { urls, mode in
-                    guard node.isAvailable else { return }
-                    // Photos are moved or copied into the folder; folders are pinned, as between rows.
-                    if urls.contains(where: PhotoFileTransfer.isPhoto) {
-                        model.transferPhotos(urls, to: node.url, mode: mode)
-                    } else {
-                        model.pinFolders(urls)
-                    }
+                // A row takes only photos. Folders are pinned by dropping them beside the rows, so a
+                // row dragged a few points by accident and let go on the tree changes nothing.
+                .fileDropTarget(node.isAvailable ? .folder(node.url) : .nothing, isTargeted: $isDropTargeted) { urls, mode in
+                    model.transferPhotos(urls, to: node.url, mode: mode)
                 }
             }
             .padding(.leading, CGFloat(depth) * Layout.indent)

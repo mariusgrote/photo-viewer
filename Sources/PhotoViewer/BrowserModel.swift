@@ -258,7 +258,7 @@ final class BrowserModel: ObservableObject {
                 urls.map(\.standardizedFileURL).filter { FolderNode.isDirectory($0) }
             }.value
             if folders.isEmpty {
-                errorMessage = "Drop folders on the sidebar to pin them, or photos on a folder to copy them in."
+                errorMessage = "Only folders can be pinned."
             }
             folders.forEach(pin)
         }

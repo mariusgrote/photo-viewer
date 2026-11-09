@@ -149,6 +149,18 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
                                   action: #selector(toggleRestoreLastPosition))
         restoreItem.state = model.restoreLastPosition ? .on : .off
         appMenu.addItem(.separator())
+        // The standard items every Mac app has, which AppKit handles.
+        let servicesItem = appMenu.addItem(withTitle: "Services", action: nil, keyEquivalent: "")
+        let servicesMenu = NSMenu(title: "Services")
+        servicesItem.submenu = servicesMenu
+        NSApp.servicesMenu = servicesMenu
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Hide Photo Viewer", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)),
+                        keyEquivalent: "h").keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)),
+                        keyEquivalent: "")
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit Photo Viewer", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         main.addItem(appItem)
@@ -239,21 +251,29 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
                 modifiers: [.command, .shift])
         addItem("Refresh Subfolders", to: viewMenu, action: #selector(refreshSubfolders))
         viewMenu.addItem(.separator())
-        addItem("Full Screen", to: viewMenu, action: #selector(toggleFullScreen), key: "f",
+        addItem("Enter Full Screen", to: viewMenu, action: #selector(toggleFullScreen), key: "f",
                 modifiers: [.control, .command])
+        viewMenu.addItem(.separator())
+        // Finder and Safari keep the tab bar items in the View menu.
+        viewMenu.addItem(withTitle: "Show Tab Bar", action: #selector(NSWindow.toggleTabBar(_:)), keyEquivalent: "t")
+            .keyEquivalentModifierMask = [.command, .shift]
+        viewMenu.addItem(withTitle: "Show All Tabs", action: #selector(NSWindow.toggleTabOverview(_:)),
+                         keyEquivalent: "\\").keyEquivalentModifierMask = [.command, .shift]
         viewItem.submenu = viewMenu
         main.addItem(viewItem)
 
         let windowItem = NSMenuItem()
         let windowMenu = NSMenu(title: "Window")
-        windowMenu.addItem(withTitle: "Show Tab Bar", action: #selector(NSWindow.toggleTabBar(_:)),
-                           keyEquivalent: "")
-        windowMenu.addItem(withTitle: "Show All Tabs", action: #selector(NSWindow.toggleTabOverview(_:)),
-                           keyEquivalent: "")
+        windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        let minimizeAll = windowMenu.addItem(withTitle: "Minimize All", action: #selector(NSApplication.miniaturizeAll(_:)),
+                                             keyEquivalent: "m")
+        minimizeAll.keyEquivalentModifierMask = [.command, .option]
+        minimizeAll.isAlternate = true
+        windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
         windowMenu.addItem(.separator())
-        addItem("Previous Tab", to: windowMenu, action: #selector(previousTab(_:)),
+        addItem("Show Previous Tab", to: windowMenu, action: #selector(previousTab(_:)),
                 key: "\t", modifiers: [.control, .shift])
-        addItem("Next Tab", to: windowMenu, action: #selector(nextTab(_:)),
+        addItem("Show Next Tab", to: windowMenu, action: #selector(nextTab(_:)),
                 key: "\t", modifiers: [.control])
         for number in 1...9 {
             let item = addItem("Select Tab \(number)", to: windowMenu,
@@ -266,6 +286,9 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
                            keyEquivalent: "")
         windowMenu.addItem(withTitle: "Merge All Windows", action: #selector(NSWindow.mergeAllWindows(_:)),
                            keyEquivalent: "")
+        windowMenu.addItem(.separator())
+        windowMenu.addItem(withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)),
+                           keyEquivalent: "")
         windowItem.submenu = windowMenu
         main.addItem(windowItem)
         NSApp.windowsMenu = windowMenu
@@ -275,6 +298,7 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
         addItem("Keyboard Shortcuts", to: helpMenu, action: #selector(showShortcuts), key: "?")
         helpItem.submenu = helpMenu
         main.addItem(helpItem)
+        NSApp.helpMenu = helpMenu
 
         NSApp.mainMenu = main
     }
@@ -350,6 +374,7 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
         case #selector(toggleView):
             return model.selectedPhoto != nil
         case #selector(toggleFullScreen):
+            menuItem.title = model.isFullScreen ? "Exit Full Screen" : "Enter Full Screen"
             return model.isFullScreen || model.selectedPhoto != nil
         case #selector(selectNumberedTab(_:)):
             return activeSession.window.tabGroup?.windows.indices.contains(menuItem.tag) == true

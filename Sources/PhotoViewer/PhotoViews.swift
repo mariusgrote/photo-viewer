@@ -5,15 +5,15 @@ struct PhotoViewerView: View {
     @ObservedObject var model: BrowserModel
     @ObservedObject var rotation: PhotoRotationController
     @StateObject private var optionKey = OptionKeyMonitor()
-    @State private var image: NSImage?
-    @State private var loadedKey: String?
-    @State private var loadedURL: URL?
+    @ViewState private var image: NSImage?
+    @ViewState private var loadedKey: String?
+    @ViewState private var loadedURL: URL?
     /// The grid thumbnail of a photo that had none cached, shown until the photo is decoded.
-    @State private var preview: (url: URL, image: NSImage)?
-    @State private var showFullScreenInfo = false
+    @ViewState private var preview: (url: URL, image: NSImage)?
+    @ViewState private var showFullScreenInfo = false
     /// The image key that has been loading longer than `PhotoLoadingIndicator.delay`.
-    @State private var slowImageKey: String?
-    @State private var overlayRevision = 0
+    @ViewState private var slowImageKey: String?
+    @ViewState private var overlayRevision = 0
 
     var body: some View {
         GeometryReader { geometry in
@@ -281,7 +281,7 @@ enum PhotoViewSizing {
 struct PhotoDetailsView: View {
     let photo: Photo
     let captureDate: Date?
-    @State private var details: PhotoDetails?
+    @ViewState private var details: PhotoDetails?
 
     var body: some View {
         ScrollView {

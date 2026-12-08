@@ -3,9 +3,9 @@ import SwiftUI
 
 struct ContentView: View {
     @ObservedObject var model: BrowserModel
-    @State private var showGridOptions = false
-    @State private var folderSidebarWidth = FolderSidebarLayout.defaultWidth
-    @State private var isDropTargeted = false
+    @ViewState private var showGridOptions = false
+    @ViewState private var folderSidebarWidth = FolderSidebarLayout.defaultWidth
+    @ViewState private var isDropTargeted = false
     @ObservedObject var rotation: PhotoRotationController
 
     var body: some View {
@@ -263,7 +263,7 @@ private struct PhotoGridView: View, Equatable {
     let imageRevision: Int
     let isSingleView: Bool
     @Environment(\.displayScale) private var displayScale
-    @State private var selectedOnEntry: URL?
+    @ViewState private var selectedOnEntry: URL?
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.model === rhs.model && lhs.rotation === rhs.rotation && lhs.photos == rhs.photos
@@ -362,10 +362,10 @@ private struct ThumbnailCell: View, Equatable {
     let onSelect: () -> Void
     let onOpen: () -> Void
     let onTrash: () -> Void
-    @State private var image: NSImage?
+    @ViewState private var image: NSImage?
     /// What `image` shows, without its size: while a new thumbnail size decodes, the cell keeps
     /// showing the old one scaled, instead of flashing the placeholder.
-    @State private var imageContent: String?
+    @ViewState private var imageContent: String?
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.photo == rhs.photo && lhs.selection === rhs.selection && lhs.pixelSize == rhs.pixelSize

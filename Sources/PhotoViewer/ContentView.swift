@@ -206,7 +206,7 @@ struct ContentView: View {
                 shortcut("Next / previous tab", "⌃Tab / ⌃⇧Tab")
                 shortcut("Select tab 1–9", "⌘1–⌘9")
                 shortcut("Show tab bar / all tabs", "⇧⌘T / ⇧⌘\\")
-                shortcut("Minimize window", "⌘M")
+                shortcut("Minimize window / all", "⌘M / ⌥⌘M")
                 shortcut("Hide Photo Viewer / others", "⌘H / ⌥⌘H")
                 shortcut("Open folder", "⌘O")
                 shortcut("Filter folders", "⌘F")

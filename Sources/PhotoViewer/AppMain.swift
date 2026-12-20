@@ -403,7 +403,7 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
     private var servicesPhotoURL: URL? {
         guard let session = session(for: NSApp.keyWindow),
               !(session.window.firstResponder is NSText),
-              !session.model.showShortcuts, session.model.errorMessage == nil,
+              !session.model.showShortcuts, session.model.errorMessage == nil, session.model.pendingDeletion == nil,
               session.rotation.errorMessage == nil else { return nil }
         return session.model.selectedPhoto?.url
     }

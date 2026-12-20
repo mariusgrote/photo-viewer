@@ -102,6 +102,8 @@ final class BrowserModel: ObservableObject {
     private var scanRevision = 0
     private var folderSelectionRevision = 0
     private var folderToExpandIfEmpty: URL?
+    /// The folder `selectFolder` is checking before it opens, if any.
+    private var pendingFolder: URL?
     /// A folder the user expanded or collapsed while it was being opened. Its auto-expansion is
     /// skipped so it doesn't undo their choice.
     private var folderExpandedByUser: URL?
@@ -109,6 +111,11 @@ final class BrowserModel: ObservableObject {
     private var scanFailed = false
     private var wrapRevision = 0
     var onPinnedFoldersChanged: (([URL]) -> Void)?
+
+    /// The folder last asked for: the one being opened, else the open folder. Opening checks the
+    /// disk first, so this leads `folder` while the user steps through folders, and falls back to
+    /// it when opening fails or another request, such as Open Folder, supersedes it.
+    var requestedFolder: URL? { pendingFolder ?? folder }
 
     /// Expands or collapses a folder in the tree at the user's request.
     func toggleExpansion(of node: FolderNode) {
@@ -160,6 +167,7 @@ final class BrowserModel: ObservableObject {
 
     func openFolders(_ urls: [URL]) {
         folderSelectionRevision += 1
+        pendingFolder = nil
         let revision = folderSelectionRevision
         Task.detached(priority: .userInitiated) {
             let folders = urls.map(\.standardizedFileURL).filter { FolderNode.isDirectory($0) }
@@ -213,6 +221,7 @@ final class BrowserModel: ObservableObject {
         let normalized = url.standardizedFileURL
         folderSelectionRevision += 1
         let revision = folderSelectionRevision
+        pendingFolder = normalized == folder ? nil : normalized
         // The open folder stays as it is: rescanning would empty and refill the grid. Refresh
         // Folder rescans on request. Bumping the revision above still drops a pending selection.
         // Selecting it again still says when it has gone, and retries a scan that failed.
@@ -234,6 +243,7 @@ final class BrowserModel: ObservableObject {
             let available = FolderNode.isDirectory(normalized)
             await MainActor.run {
                 guard self.folderSelectionRevision == revision else { return }
+                self.pendingFolder = nil
                 if available { self.activateFolder(normalized, restoring: restoring) }
                 else if !restoring { self.errorMessage = "This folder is not available." }
             }

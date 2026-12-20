@@ -10,9 +10,6 @@ struct FolderSidebarView: View {
     let isActive: Bool
     @State private var query = ""
     @FocusState private var filterFocused: Bool
-    /// The match last opened while the filter is active. Opening a folder finishes on a
-    /// background task, so this leads `model.folder` while the user steps through matches.
-    @State private var browsedMatch: URL?
     @State private var positions = FolderRowPositions()
 
     init(model: BrowserModel, width: Binding<CGFloat>, isActive: Bool) {
@@ -50,7 +47,6 @@ struct FolderSidebarView: View {
     /// Opens a folder from the tree. While filtering, the filter stays so the user can open
     /// the next match.
     private func browse(_ node: FolderNode) {
-        if isFiltering { browsedMatch = node.url }
         model.selectFolder(node.url)
     }
 
@@ -79,13 +75,12 @@ struct FolderSidebarView: View {
     /// tree at the filtered list's offset.
     private func setQuery(_ new: String) {
         if isFiltering, new.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           let current = browsedMatch ?? model.folder {
+           let current = model.requestedFolder {
             let full = FolderTreeFilter.lines(roots: model.roots, query: "")
             if let id = full.first(where: { $0.node.url == current })?.node.objectID {
                 positions.scrollAnchor = positions.anchor(for: id) ?? .center
                 positions.scrollID = id
             }
-            browsedMatch = nil
         } else if !isFiltering {
             // Starting a filter keeps the list's offset, as before, instead of holding a row.
             positions.scrollID = nil
@@ -99,9 +94,9 @@ struct FolderSidebarView: View {
                       proxy: ScrollViewProxy) -> KeyPress.Result {
         guard isFiltering else { return .ignored }
         let matches = lines.filter(\.isMatch).map(\.node)
-        guard let url = FolderTreeFilter.step(matches.map(\.url), from: browsedMatch ?? model.folder, by: offset),
+        guard let url = FolderTreeFilter.step(matches.map(\.url), from: model.requestedFolder, by: offset),
               let node = matches.first(where: { $0.url == url }) else { return .handled }
-        if url != browsedMatch ?? model.folder { browse(node) }
+        if url != model.requestedFolder { browse(node) }
         proxy.scrollTo(node.objectID)
         return .handled
     }
@@ -194,7 +189,7 @@ struct FolderSidebarView: View {
                 .onSubmit {
                     let matches = lines.filter(\.isMatch).map(\.node)
                     guard isFiltering,
-                          let url = FolderTreeFilter.chosen(matches.map(\.url), current: browsedMatch ?? model.folder),
+                          let url = FolderTreeFilter.chosen(matches.map(\.url), current: model.requestedFolder),
                           let node = matches.first(where: { $0.url == url }) else { return }
                     choose(node)
                 }

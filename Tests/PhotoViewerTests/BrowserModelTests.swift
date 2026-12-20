@@ -308,6 +308,60 @@ final class BrowserModelTests: XCTestCase {
         XCTAssertFalse(node.isExpanded)
     }
 
+    func testRequestedFolderLeadsTheOpenFolderUntilItOpens() async throws {
+        let first = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let second = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: first, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: second, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: first)
+            try? FileManager.default.removeItem(at: second)
+        }
+        let model = BrowserModel(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)), restoreOnLaunch: false)
+        model.selectFolder(first)
+        await waitUntil { model.folder == first.standardizedFileURL && !model.isLoading }
+        XCTAssertEqual(model.requestedFolder, first.standardizedFileURL)
+
+        model.selectFolder(second)
+        XCTAssertEqual(model.requestedFolder, second.standardizedFileURL)
+        await waitUntil { model.folder == second.standardizedFileURL }
+        XCTAssertEqual(model.requestedFolder, second.standardizedFileURL)
+    }
+
+    func testRequestedFolderFallsBackToTheOpenFolderWhenOpeningFails() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = BrowserModel(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)), restoreOnLaunch: false)
+        model.selectFolder(root)
+        await waitUntil { model.folder == root.standardizedFileURL && !model.isLoading }
+
+        model.selectFolder(missing)
+        XCTAssertEqual(model.requestedFolder, missing.standardizedFileURL)
+        await waitUntil { model.errorMessage != nil }
+        XCTAssertEqual(model.errorMessage, "This folder is not available.")
+        XCTAssertEqual(model.folder, root.standardizedFileURL)
+        XCTAssertEqual(model.requestedFolder, root.standardizedFileURL)
+    }
+
+    func testOpenFoldersSupersedesARequestedFolder() async throws {
+        let first = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let second = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: first, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: second, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: first)
+            try? FileManager.default.removeItem(at: second)
+        }
+        let model = BrowserModel(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)), restoreOnLaunch: false)
+        model.selectFolder(first)
+        model.openFolders([second])
+        await waitUntil { model.folder == second.standardizedFileURL }
+        XCTAssertEqual(model.folder, second.standardizedFileURL)
+        XCTAssertEqual(model.requestedFolder, second.standardizedFileURL)
+    }
+
     func testSelectingFolderWithPhotosDoesNotExpandIt() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("Child"), withIntermediateDirectories: true)

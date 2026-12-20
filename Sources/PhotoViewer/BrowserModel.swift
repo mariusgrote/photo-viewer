@@ -251,6 +251,9 @@ final class BrowserModel: ObservableObject {
     }
 
     private func activateFolder(_ normalized: URL, restoring: Bool) {
+        // A failed scan belongs to the folder it scanned, so selecting the new one again while it
+        // scans doesn't restart its scan.
+        scanFailed = false
         folderToExpandIfEmpty = restoring || folderExpandedByUser == normalized ? nil : normalized
         folder = normalized
         defaults.set(normalized.path, forKey: "lastFolder")

@@ -315,6 +315,10 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         guard let activeSession else { return false }
         let model = activeSession.model
+        if menuItem.action == #selector(toggleFullScreen) {
+            // Set before the guard below, so the title isn't stale while a sheet or error is showing.
+            menuItem.title = model.isFullScreen ? "Exit Full Screen" : "Enter Full Screen"
+        }
         if model.showShortcuts || model.errorMessage != nil || model.pendingDeletion != nil
             || activeSession.rotation.errorMessage != nil {
             return menuItem.action == #selector(NSApplication.terminate(_:))
@@ -374,7 +378,6 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
         case #selector(toggleView):
             return model.selectedPhoto != nil
         case #selector(toggleFullScreen):
-            menuItem.title = model.isFullScreen ? "Exit Full Screen" : "Enter Full Screen"
             return model.isFullScreen || model.selectedPhoto != nil
         case #selector(selectNumberedTab(_:)):
             return activeSession.window.tabGroup?.windows.indices.contains(menuItem.tag) == true

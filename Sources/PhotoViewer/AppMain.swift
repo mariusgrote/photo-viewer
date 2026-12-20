@@ -18,7 +18,8 @@ private final class BrowserSession {
 
 @main
 @MainActor
-final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
+final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation,
+    @preconcurrency NSServicesMenuRequestor {
     private var sessions: [ObjectIdentifier: BrowserSession] = [:]
     private var pendingOpenURLs: [URL] = []
     private var eventMonitor: Any?
@@ -154,6 +155,8 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
         let servicesMenu = NSMenu(title: "Services")
         servicesItem.submenu = servicesMenu
         NSApp.servicesMenu = servicesMenu
+        // Services such as Set Desktop Picture take the selected photo's file (send only).
+        NSApp.registerServicesMenuSendTypes(Self.serviceSendTypes, returnTypes: [])
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Hide Photo Viewer", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)),
@@ -385,6 +388,43 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
             return (activeSession.window.tabGroup?.windows.count ?? 0) > 1
         default:
             return true
+        }
+        return true
+    }
+
+    // MARK: Services
+
+    private static let filenamesType = NSPasteboard.PasteboardType("NSFilenamesPboardType")
+    private static let serviceSendTypes: [NSPasteboard.PasteboardType] = [.fileURL, filenamesType]
+
+    /// The photo the Services menu acts on: the one selected in the key window's grid or shown in
+    /// its photo view. None while a text field is being edited, so the filter field keeps the
+    /// text services, or while the shortcuts sheet or an error is showing.
+    private var servicesPhotoURL: URL? {
+        guard let session = session(for: NSApp.keyWindow),
+              !(session.window.firstResponder is NSText),
+              !session.model.showShortcuts, session.model.errorMessage == nil,
+              session.rotation.errorMessage == nil else { return nil }
+        return session.model.selectedPhoto?.url
+    }
+
+    /// AppKit passes this along the responder chain and then to the window's and the
+    /// application's delegates, both of which are this object.
+    @objc func validRequestor(forSendType sendType: NSPasteboard.PasteboardType?,
+                              returnType: NSPasteboard.PasteboardType?) -> Any? {
+        guard returnType == nil, let sendType, Self.serviceSendTypes.contains(sendType),
+              servicesPhotoURL != nil else { return nil }
+        return self
+    }
+
+    func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
+        guard let url = servicesPhotoURL else { return false }
+        let wanted = types.filter(Self.serviceSendTypes.contains)
+        guard !wanted.isEmpty else { return false }
+        pboard.declareTypes(wanted, owner: nil)
+        for type in wanted {
+            if type == .fileURL { pboard.setString(url.absoluteString, forType: .fileURL) }
+            else { pboard.setPropertyList([url.path], forType: type) }
         }
         return true
     }

@@ -107,7 +107,8 @@ struct PhotoViewerView: View {
                 // Most photos decode before this, so the indicator only appears for slow ones,
                 // such as a cloud file still downloading, instead of flickering on every step.
                 try? await Task.sleep(for: PhotoLoadingIndicator.delay)
-                if !Task.isCancelled { slowImageKey = imageKey }
+                // Only write while still loading, so a photo that has decoded is not redrawn for nothing.
+                if !Task.isCancelled, loadedKey != imageKey { slowImageKey = imageKey }
             }
             .task(id: "\(imageKey)|\(model.isSingleView)|\(model.isFullScreen)") {
                 guard model.isSingleView || model.isFullScreen, let photo else { return }

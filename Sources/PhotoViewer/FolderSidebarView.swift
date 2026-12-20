@@ -153,8 +153,15 @@ struct FolderSidebarView: View {
                         ForEach(lines, id: \.node.objectID) { line in
                             FolderTreeRow(node: line.node, model: model, depth: line.depth,
                                           isMatch: line.isMatch, isActive: isActive) { clickCount in
-                                filterFocused = false
-                                if clickCount == 2 { openAndExpand(line.node) } else { browse(line.node) }
+                                if clickCount == 2 {
+                                    filterFocused = false
+                                    openAndExpand(line.node)
+                                } else {
+                                    // While filtering, the field keeps focus, so clicks and ↑/↓
+                                    // can be mixed.
+                                    filterFocused = isFiltering
+                                    browse(line.node)
+                                }
                             }
                                 .id(line.node.objectID)
                                 .onGeometryChange(for: CGRect.self) {

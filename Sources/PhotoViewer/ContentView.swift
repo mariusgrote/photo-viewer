@@ -53,6 +53,16 @@ struct ContentView: View {
         } message: {
             Text(model.errorMessage ?? "")
         }
+        // Each button answers, so dismissing the alert needs no setter.
+        .alert(model.pendingDeletion?.title ?? "", isPresented: Binding(
+            get: { model.pendingDeletion != nil },
+            set: { _ in }
+        ), presenting: model.pendingDeletion) { _ in
+            Button("Delete", role: .destructive) { model.resolvePendingDeletion(delete: true) }
+            Button("Cancel", role: .cancel) { model.resolvePendingDeletion(delete: false) }
+        } message: { pending in
+            Text(pending.message)
+        }
     }
 
     private var toolbar: some View {
@@ -274,6 +284,8 @@ private struct PhotoGridView: View, Equatable {
                             } onOpen: {
                                 model.selectPhoto(photo.url)
                                 model.openSelectedPhoto()
+                            } onTrash: {
+                                model.trashPhotos([photo.url])
                             }
                             .equatable()
                             .contextMenu { PhotoContextMenu(photo: photo, model: model, rotation: rotation) }
@@ -346,6 +358,7 @@ private struct ThumbnailCell: View, Equatable {
     let pipeline: ImagePipeline
     let onSelect: () -> Void
     let onOpen: () -> Void
+    let onTrash: () -> Void
     @State private var image: NSImage?
     /// What `image` shows, without its size: while a new thumbnail size decodes, the cell keeps
     /// showing the old one scaled, instead of flashing the placeholder.
@@ -382,7 +395,8 @@ private struct ThumbnailCell: View, Equatable {
         // instead of typing into the field.
         .onTapGesture(count: 2) { endTextEditing(); onOpen() }
         .onTapGesture(count: 1) { endTextEditing(); onSelect() }
-        .fileDragSource(photo.url, allowsMove: true, image: { displayedImage }, onStart: onSelect)
+        .fileDragSource(photo.url, allowsMove: true, image: { displayedImage }, onStart: onSelect,
+                        onTrash: { _ in onTrash() })
         .task(id: "\(content)|\(pixelSize)") {
             if imageContent != content { image = nil }
             let loaded = await pipeline.image(for: photo, maxPixel: pixelSize)

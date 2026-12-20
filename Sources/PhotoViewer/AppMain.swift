@@ -291,7 +291,8 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         guard let activeSession else { return false }
         let model = activeSession.model
-        if model.showShortcuts || model.errorMessage != nil || activeSession.rotation.errorMessage != nil {
+        if model.showShortcuts || model.errorMessage != nil || model.pendingDeletion != nil
+            || activeSession.rotation.errorMessage != nil {
             return menuItem.action == #selector(NSApplication.terminate(_:))
                 || menuItem.action == #selector(closeTabOrWindow)
         }
@@ -369,7 +370,7 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
             if event.keyCode == 53 { model.showShortcuts = false; return true }
             return false
         }
-        if model.errorMessage != nil { return false }
+        if model.errorMessage != nil || model.pendingDeletion != nil { return false }
         let key = event.charactersIgnoringModifiers?.lowercased()
         if modifiers == [.command] {
             if model.isSingleView || model.isFullScreen {

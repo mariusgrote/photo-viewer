@@ -83,6 +83,9 @@ final class BrowserModel: ObservableObject {
     @Published var imageRevision = 0
     @Published var isLoading = false
     @Published var errorMessage: String?
+    /// Photos waiting for the user to agree to delete them immediately, because their volume has
+    /// no Trash.
+    @Published var pendingDeletion: PendingDeletion?
     @Published var wrapMessage: String?
     @Published var restoreLastPosition: Bool {
         didSet { defaults.set(restoreLastPosition, forKey: "restoreLastPosition") }
@@ -249,6 +252,44 @@ final class BrowserModel: ObservableObject {
             errorMessage = "Some files could not be put back.\n" + outcome.failures.joined(separator: "\n")
         }
         registerUndo(outcome.undo, actionName: actionName)
+    }
+
+    /// Moves photos to the Trash, as dragging them to the Dock's Trash does, so ⌘Z puts them back,
+    /// as in Finder. Photos on a volume without a Trash are deleted immediately if the user agrees.
+    func trashPhotos(_ urls: [URL]) {
+        Task {
+            let outcome = await Task.detached(priority: .userInitiated) {
+                PhotoFileTransfer.trash(urls)
+            }.value
+            registerUndo(outcome.undo, actionName: "Move to Trash")
+            let failure = outcome.failures.isEmpty ? nil
+                : "Some photos were not moved to the Trash.\n" + outcome.failures.joined(separator: "\n")
+            if outcome.untrashable.isEmpty {
+                if let failure { errorMessage = failure }
+            } else {
+                pendingDeletion = PendingDeletion(urls: outcome.untrashable, failureMessage: failure)
+            }
+        }
+    }
+
+    /// Answers the question whether to delete photos immediately: Delete deletes them, which can't
+    /// be undone, and Cancel leaves them.
+    func resolvePendingDeletion(delete: Bool) {
+        guard let pending = pendingDeletion else { return }
+        pendingDeletion = nil
+        guard delete else {
+            if let failure = pending.failureMessage { errorMessage = failure }
+            return
+        }
+        Task {
+            let failures = await Task.detached(priority: .userInitiated) {
+                PhotoFileTransfer.delete(pending.urls)
+            }.value
+            let messages = [pending.failureMessage,
+                            failures.isEmpty ? nil : "Some photos were not deleted.\n" + failures.joined(separator: "\n")]
+            let message = messages.compactMap { $0 }.joined(separator: "\n\n")
+            if !message.isEmpty { errorMessage = message }
+        }
     }
 
     /// Pins the folders among `urls`, as dropping them on the sidebar does.
@@ -561,5 +602,23 @@ final class BrowserModel: ObservableObject {
     private func savePosition() {
         defaults.set(selectedURL?.path, forKey: "lastPhoto")
         defaults.set(isSingleView, forKey: "lastSingleView")
+    }
+}
+
+/// Photos that can't go to the Trash because their volume has none. Finder asks before deleting
+/// them immediately, with its wording.
+struct PendingDeletion: Equatable, Sendable {
+    var urls: [URL]
+    /// What went wrong with other photos, shown once the user has answered.
+    var failureMessage: String?
+
+    var title: String {
+        urls.count == 1 ? "Are you sure you want to delete “\(urls[0].lastPathComponent)”?"
+            : "Are you sure you want to delete these \(urls.count) items?"
+    }
+
+    var message: String {
+        urls.count == 1 ? "This item will be deleted immediately. You can’t undo this action."
+            : "These items will be deleted immediately. You can’t undo this action."
     }
 }

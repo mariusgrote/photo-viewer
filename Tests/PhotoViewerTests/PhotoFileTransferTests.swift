@@ -193,6 +193,93 @@ final class PhotoFileTransferTests: XCTestCase {
         XCTAssertTrue(undoManager.canRedo)
     }
 
+    func testTrashingSkipsPhotosAlreadyGoneAndCanBeUndone() throws {
+        let folder = try makeFolder("folder")
+        let photo = try makeFile("a.jpg", in: folder)
+        let gone = folder.appendingPathComponent("gone.jpg")
+
+        let outcome = PhotoFileTransfer.trash([photo, gone])
+
+        XCTAssertEqual(outcome.done, [.trash(photo)], "A photo the Dock has trashed already is skipped")
+        XCTAssertTrue(outcome.failures.isEmpty)
+        XCTAssertTrue(outcome.untrashable.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: photo.path))
+        guard case .move(_, let back)? = outcome.undo.first else { return XCTFail("Expected a move back") }
+        XCTAssertEqual(back, photo)
+
+        _ = PhotoFileTransfer.perform(outcome.undo)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: photo.path))
+    }
+
+    func testOnlyAVolumeWithoutATrashAsksToDeleteImmediately() {
+        XCTAssertTrue(PhotoFileTransfer.isMissingTrash(CocoaError(.featureUnsupported)))
+        XCTAssertFalse(PhotoFileTransfer.isMissingTrash(CocoaError(.fileWriteNoPermission)))
+        XCTAssertFalse(PhotoFileTransfer.isMissingTrash(URLError(.cancelled)))
+
+        let one = PendingDeletion(urls: [URL(fileURLWithPath: "/share/IMG.jpg")])
+        XCTAssertEqual(one.title, "Are you sure you want to delete “IMG.jpg”?")
+        XCTAssertEqual(one.message, "This item will be deleted immediately. You can’t undo this action.")
+        let two = PendingDeletion(urls: [URL(fileURLWithPath: "/share/a.jpg"), URL(fileURLWithPath: "/share/b.jpg")])
+        XCTAssertEqual(two.title, "Are you sure you want to delete these 2 items?")
+        XCTAssertEqual(two.message, "These items will be deleted immediately. You can’t undo this action.")
+    }
+
+    func testDeletingImmediatelyRemovesThePhotoAndReportsWhatFailed() throws {
+        let folder = try makeFolder("folder")
+        let photo = try makeFile("a.jpg", in: folder)
+        let gone = folder.appendingPathComponent("gone.jpg")
+
+        let failures = PhotoFileTransfer.delete([photo, gone])
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: photo.path))
+        XCTAssertEqual(failures.count, 1)
+        XCTAssertTrue(failures[0].hasPrefix("“gone.jpg”"))
+    }
+
+    func testDraggingAPhotoToTheTrashCanBeUndoneAsMoveToTrash() async throws {
+        let folder = try makeFolder("folder")
+        let photo = try makeFile("a.jpg", in: folder)
+        let model = BrowserModel(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)))
+        let undoManager = UndoManager()
+        undoManager.groupsByEvent = false
+        model.undoManager = undoManager
+
+        undoManager.beginUndoGrouping()
+        model.trashPhotos([photo])
+        await waitUntil { !FileManager.default.fileExists(atPath: photo.path) }
+        // The undo registers on the main actor right after the photo is trashed.
+        try await Task.sleep(for: .milliseconds(100))
+        undoManager.endUndoGrouping()
+
+        XCTAssertNil(model.errorMessage)
+        XCTAssertNil(model.pendingDeletion)
+        XCTAssertEqual(undoManager.undoActionName, "Move to Trash")
+        undoManager.undo()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: photo.path))
+        XCTAssertTrue(undoManager.canRedo)
+    }
+
+    func testCancellingTheDeletionKeepsThePhotoAndDeleteRemovesIt() async throws {
+        let folder = try makeFolder("folder")
+        let photo = try makeFile("a.jpg", in: folder)
+        let model = BrowserModel(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)))
+
+        model.pendingDeletion = PendingDeletion(urls: [photo], failureMessage: "Some photos were not moved to the Trash.")
+        model.resolvePendingDeletion(delete: false)
+        XCTAssertNil(model.pendingDeletion)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: photo.path), "Cancel keeps the photo")
+        XCTAssertEqual(model.errorMessage, "Some photos were not moved to the Trash.",
+                       "Other failures are shown once the user has answered")
+
+        model.errorMessage = nil
+        model.pendingDeletion = PendingDeletion(urls: [photo])
+        model.resolvePendingDeletion(delete: true)
+        XCTAssertNil(model.pendingDeletion)
+        await waitUntil { !FileManager.default.fileExists(atPath: photo.path) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: photo.path), "Delete removes the photo")
+        XCTAssertNil(model.errorMessage)
+    }
+
     private func makeFolder(_ name: String) throws -> URL {
         let url = root.appendingPathComponent(name)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)

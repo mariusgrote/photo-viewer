@@ -77,6 +77,8 @@ enum PhotoFileTransfer {
         /// The steps that undo them, in the order to run them.
         var undo: [FileStep] = []
         var failures: [String] = []
+        /// Files left in place because their volume has no Trash, such as a network share.
+        var untrashable: [URL] = []
     }
 
     nonisolated static func isPhoto(_ url: URL) -> Bool {
@@ -145,6 +147,46 @@ enum PhotoFileTransfer {
         return outcome
     }
 
+    /// Moves files to the Trash, as dragging photos to the Dock's Trash does. Files already gone,
+    /// as when the Dock has trashed them itself, are skipped, and files on a volume without a
+    /// Trash are left for the user to delete immediately, as Finder asks. Reads and writes the
+    /// disk, so call it off the main thread.
+    nonisolated static func trash(_ urls: [URL]) -> Outcome {
+        var outcome = Outcome()
+        for url in urls where FileManager.default.fileExists(atPath: url.path) {
+            let step = FileStep.trash(url)
+            do {
+                let inverse = try step.perform()
+                outcome.done.append(step)
+                outcome.undo.insert(inverse, at: 0)
+            } catch where isMissingTrash(error) {
+                outcome.untrashable.append(url)
+            } catch {
+                outcome.failures.append("“\(step.fileName)”: \(error.localizedDescription)")
+            }
+        }
+        return outcome
+    }
+
+    /// Whether moving a file to the Trash failed because its volume has no Trash.
+    nonisolated static func isMissingTrash(_ error: Error) -> Bool {
+        (error as? CocoaError)?.code == .featureUnsupported
+    }
+
+    /// Deletes files immediately, which can't be undone, as Finder does for files on a volume
+    /// without a Trash once the user agrees. Returns what failed. Writes the disk, so call it off
+    /// the main thread.
+    nonisolated static func delete(_ urls: [URL]) -> [String] {
+        urls.compactMap { url in
+            do {
+                try FileManager.default.removeItem(at: url)
+                return nil
+            } catch {
+                return "“\(url.lastPathComponent)”: \(error.localizedDescription)"
+            }
+        }
+    }
+
     /// Runs steps, such as undoing a transfer. Stops at nothing: each step that fails is reported.
     nonisolated static func perform(_ steps: [FileStep]) -> Outcome {
         var outcome = Outcome()
@@ -182,12 +224,14 @@ final class FileDragSource: NSObject, NSDraggingSource {
 
     private(set) var isDragging = false
     private var allowsMove = false
+    private var onTrash: ((URL) -> Void)?
     /// Whether a folder row from the sidebar is being dragged, the one drag that only copies.
     var isDraggingFolderRow: Bool { isDragging && !allowsMove }
     private var url: URL?
 
-    /// Starts a drag with the mouse event being handled. Call it from a drag gesture.
-    func begin(_ url: URL, image: NSImage?, allowsMove: Bool) {
+    /// Starts a drag with the mouse event being handled. Call it from a drag gesture. `onTrash`
+    /// moves the file to the Trash when it is dropped there.
+    func begin(_ url: URL, image: NSImage?, allowsMove: Bool, onTrash: ((URL) -> Void)? = nil) {
         guard !isDragging, let event = NSApp.currentEvent, event.type == .leftMouseDragged,
               let view = event.window?.contentView else { return }
         let icon = image ?? NSWorkspace.shared.icon(forFile: url.path)
@@ -200,6 +244,7 @@ final class FileDragSource: NSObject, NSDraggingSource {
         isDragging = true
         self.allowsMove = allowsMove
         self.url = url
+        self.onTrash = onTrash
         view.beginDraggingSession(with: [item], event: event, source: self)
     }
 
@@ -214,29 +259,28 @@ final class FileDragSource: NSObject, NSDraggingSource {
 
     nonisolated func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint,
                                      operation: NSDragOperation) {
-        let url = MainActor.assumeIsolated {
+        MainActor.assumeIsolated {
+            let url = self.url, onTrash = self.onTrash
             isDragging = false
-            defer { self.url = nil }
-            return self.url
-        }
-        // Dropping on the Trash reports `.delete` and leaves deleting to the source. Trash the
-        // photo unless the Dock already has.
-        guard operation == .delete, let url else { return }
-        Task.detached(priority: .userInitiated) {
-            guard FileManager.default.fileExists(atPath: url.path) else { return }
-            try? FileManager.default.trashItem(at: url, resultingItemURL: nil)
+            self.url = nil
+            self.onTrash = nil
+            // Dropping on the Trash reports `.delete` and leaves deleting to the source, which
+            // trashes the photo unless the Dock already has, with undo, as Finder does.
+            if operation == .delete, let url { onTrash?(url) }
         }
     }
 }
 
 extension View {
     /// Drags `url` out as a file once the mouse moves a few points, leaving clicks alone.
+    /// `onTrash` moves it to the Trash when it is dropped there.
     func fileDragSource(_ url: URL, allowsMove: Bool, image: @escaping () -> NSImage? = { nil },
-                        onStart: @escaping () -> Void = {}) -> some View {
+                        onStart: @escaping () -> Void = {},
+                        onTrash: ((URL) -> Void)? = nil) -> some View {
         simultaneousGesture(DragGesture(minimumDistance: 4).onChanged { _ in
             guard !FileDragSource.shared.isDragging else { return }
             onStart()
-            FileDragSource.shared.begin(url, image: image(), allowsMove: allowsMove)
+            FileDragSource.shared.begin(url, image: image(), allowsMove: allowsMove, onTrash: onTrash)
         })
     }
 

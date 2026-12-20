@@ -150,6 +150,11 @@ final class PhotoFileTransferTests: XCTestCase {
         XCTAssertEqual(into.operation(for: [outside], mode: .automatic), .move)
         XCTAssertEqual(into.operation(for: [outside], mode: .copy), .copy)
         XCTAssertEqual(into.operation(for: [inside], mode: .automatic), .forbidden, "Already in the folder")
+        XCTAssertEqual(into.operation(for: [inside], mode: .move), .forbidden, "Already in the folder")
+        XCTAssertEqual(into.operation(for: [inside], mode: .copy), .copy, "Option duplicates, as in Finder")
+        XCTAssertEqual(into.operation(for: [inside, outside], mode: .automatic), .move,
+                       "Photos already in the folder stay where they are")
+        XCTAssertEqual(into.operation(for: [other], mode: .copy), .forbidden, "A folder takes only photos")
         XCTAssertEqual(into.operation(for: [other], mode: .automatic), .forbidden, "A folder takes only photos")
         XCTAssertEqual(into.operation(for: [text], mode: .automatic), .forbidden)
 

@@ -119,8 +119,8 @@ enum PhotoFileTransfer {
         return destination(for: ext.isEmpty ? base : "\(base).\(ext)", in: folder, exists: exists)
     }
 
-    /// The photos among `sources` that a drop into `folder` would act on: not other files, and not
-    /// photos already in the folder.
+    /// The photos among `sources` that a drop into `folder` moves or copies in: not other files,
+    /// and not photos already in the folder, which only Option duplicates.
     nonisolated static func transferable(_ sources: [URL], into folder: URL) -> [URL] {
         sources.filter { isPhoto($0) && !isInFolder($0, folder) }
     }
@@ -265,9 +265,13 @@ enum FileDropDestination: Equatable, Sendable {
             return urls.contains(where: FolderNode.isDirectory) ? .copy : .forbidden
         case .folder(let folder):
             let photos = urls.filter(PhotoFileTransfer.isPhoto)
-            // No photos, or only photos already in the folder: dropping them would do nothing.
-            if PhotoFileTransfer.transferable(photos, into: folder).isEmpty { return .forbidden }
-            return photos.allSatisfy { mode.moves($0, into: folder) } ? .move : .copy
+            if photos.isEmpty { return .forbidden }
+            // Option copies, and duplicates photos already in the folder, as Finder does.
+            if mode == .copy { return .copy }
+            // Only photos already in the folder: dropping them would do nothing.
+            let transferable = PhotoFileTransfer.transferable(photos, into: folder)
+            if transferable.isEmpty { return .forbidden }
+            return transferable.allSatisfy { mode.moves($0, into: folder) } ? .move : .copy
         }
     }
 }
@@ -306,14 +310,15 @@ private struct FileDropDelegate: DropDelegate {
 
     func validateDrop(info: DropInfo) -> Bool { info.hasItemsConforming(to: [.fileURL]) }
 
-    // Only entering and leaving change the highlight: whether a drop is allowed depends on the
-    // files and the folder, not on the modifier keys, so it can't change while the drag is over.
-    func dropEntered(info: DropInfo) {
-        isTargeted = operation != .forbidden && !MainActor.assumeIsolated { DropPlanCache.shared.isDropped }
-    }
+    // The highlight also follows the modifier keys, because Option lets a folder take its own
+    // photos, as duplicates.
+    func dropEntered(info: DropInfo) { updateHighlight() }
     func dropExited(info: DropInfo) { isTargeted = false }
 
-    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: operation) }
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        updateHighlight()
+        return DropProposal(operation: operation)
+    }
 
     func performDrop(info: DropInfo) -> Bool {
         isTargeted = false
@@ -327,5 +332,10 @@ private struct FileDropDelegate: DropDelegate {
 
     private var operation: DropOperation {
         MainActor.assumeIsolated { DropPlanCache.shared.operation(into: destination) }
+    }
+
+    private func updateHighlight() {
+        let targeted = operation != .forbidden && !MainActor.assumeIsolated { DropPlanCache.shared.isDropped }
+        if isTargeted != targeted { isTargeted = targeted }
     }
 }

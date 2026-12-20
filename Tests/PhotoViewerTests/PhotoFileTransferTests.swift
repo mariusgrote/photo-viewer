@@ -160,6 +160,8 @@ final class PhotoFileTransferTests: XCTestCase {
 
         XCTAssertEqual(FileDropDestination.pinning.operation(for: [other, outside], mode: .automatic), .copy)
         XCTAssertEqual(FileDropDestination.pinning.operation(for: [outside], mode: .automatic), .forbidden)
+        XCTAssertEqual(FileDropDestination.pinning.operation(for: [other], mode: .automatic, fromSidebar: true),
+                       .forbidden, "A sidebar row dragged by accident is not pinned")
         XCTAssertEqual(FileDropDestination.nothing.operation(for: [outside], mode: .automatic), .forbidden)
     }
 

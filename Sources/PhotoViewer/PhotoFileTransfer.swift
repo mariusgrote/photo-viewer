@@ -182,6 +182,8 @@ final class FileDragSource: NSObject, NSDraggingSource {
 
     private(set) var isDragging = false
     private var allowsMove = false
+    /// Whether a folder row from the sidebar is being dragged, the one drag that only copies.
+    var isDraggingFolderRow: Bool { isDragging && !allowsMove }
     private var url: URL?
 
     /// Starts a drag with the mouse event being handled. Call it from a drag gesture.
@@ -256,12 +258,16 @@ enum FileDropDestination: Equatable, Sendable {
     /// Takes nothing, as a folder that isn't available.
     case nothing
 
-    /// What a drop of `urls` would do. Reads the disk.
-    nonisolated func operation(for urls: [URL], mode: TransferMode) -> DropOperation {
+    /// What a drop of `urls` would do. `fromSidebar` tells a folder row dragged from the app's own
+    /// sidebar. Reads the disk.
+    nonisolated func operation(for urls: [URL], mode: TransferMode, fromSidebar: Bool = false) -> DropOperation {
         switch self {
         case .nothing:
             return .forbidden
         case .pinning:
+            // A row's folder is already in the tree, and a row dragged a few points by accident and
+            // let go beside the rows must not pin its folder as a new root.
+            if fromSidebar { return .forbidden }
             return urls.contains(where: FolderNode.isDirectory) ? .copy : .forbidden
         case .folder(let folder):
             let photos = urls.filter(PhotoFileTransfer.isPhoto)
@@ -298,7 +304,8 @@ private final class DropPlanCache {
             return operation
         }
         key = (pasteboard.changeCount, destination, mode)
-        operation = destination.operation(for: PhotoFileTransfer.fileURLs(on: pasteboard), mode: mode)
+        operation = destination.operation(for: PhotoFileTransfer.fileURLs(on: pasteboard), mode: mode,
+                                          fromSidebar: FileDragSource.shared.isDraggingFolderRow)
         return operation
     }
 }

@@ -182,7 +182,8 @@ struct FolderSidebarView: View {
             }
         }
         .background(Color(nsColor: .controlBackgroundColor))
-        // Folders dropped between rows are pinned, as in Finder's sidebar. Rows take their own drops.
+        // Folders dropped between rows are pinned, as in Finder's sidebar. Rows take their own drops,
+        // and the sidebar's own rows are refused, so a row dragged by accident isn't pinned.
         .fileDropTarget(.pinning, isTargeted: $isDropTargeted) { urls, _ in model.pinFolders(urls) }
         .overlay {
             if isDropTargeted {

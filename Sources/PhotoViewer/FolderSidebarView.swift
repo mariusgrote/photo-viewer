@@ -324,7 +324,7 @@ private struct FolderTreeRow: View {
             HStack(spacing: Layout.disclosureSpacing) {
                 disclosure
                 HStack(spacing: Layout.disclosureSpacing) {
-                    Button { onOpen(NSApp.currentEvent?.clickCount ?? 1) } label: {
+                    Button { onOpen(Self.clickCount(of: NSApp.currentEvent)) } label: {
                         HStack(spacing: Layout.iconSpacing) {
                             Image(systemName: node.isAvailable ? "folder" : "folder.badge.questionmark")
                                 .foregroundStyle(node.isAvailable ? .secondary : .tertiary)
@@ -363,6 +363,17 @@ private struct FolderTreeRow: View {
         }
         .onChange(of: isActive) { _, _ in checkIfNeeded() }
         .onChange(of: node.subfolderState) { _, _ in checkIfNeeded() }
+    }
+
+    /// The click count of the event that pressed the button. Space with Full Keyboard Access and
+    /// VoiceOver press it with other events, whose `clickCount` raises an exception.
+    private static func clickCount(of event: NSEvent?) -> Int {
+        switch event?.type {
+        case .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp:
+            return event?.clickCount ?? 1
+        default:
+            return 1
+        }
     }
 
     private func checkIfNeeded() {

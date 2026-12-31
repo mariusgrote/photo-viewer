@@ -11,6 +11,7 @@ struct FolderSidebarView: View {
     @State private var query = ""
     @FocusState private var filterFocused: Bool
     @State private var positions = FolderRowPositions()
+    @State private var isDropTargeted = false
 
     init(model: BrowserModel, width: Binding<CGFloat>, isActive: Bool) {
         self.model = model
@@ -181,6 +182,14 @@ struct FolderSidebarView: View {
             }
         }
         .background(Color(nsColor: .controlBackgroundColor))
+        // Folders dropped between rows are pinned, as in Finder's sidebar. Rows take their own drops,
+        // and the sidebar's own rows are refused, so a row dragged by accident isn't pinned.
+        .fileDropTarget(.pinning, isTargeted: $isDropTargeted) { urls, _ in model.pinFolders(urls) }
+        .overlay {
+            if isDropTargeted {
+                Rectangle().strokeBorder(Color.accentColor, lineWidth: 2).allowsHitTesting(false)
+            }
+        }
     }
 
     private func filterField(_ lines: [FolderTreeLine<FolderNode>], proxy: ScrollViewProxy) -> some View {
@@ -318,6 +327,7 @@ private struct FolderTreeRow: View {
     /// Called with the click count, so a double-click can end filtering.
     let onOpen: (Int) -> Void
     @State private var isOnScreen = false
+    @State private var isDropTargeted = false
 
     private typealias Layout = FolderSidebarLayout
 
@@ -345,10 +355,20 @@ private struct FolderTreeRow: View {
                     .buttonStyle(.plain)
                     .disabled(!node.isAvailable)
                     .help(node.url.path)
+                    .fileDragSource(node.url, allowsMove: false)
                     status
                 }
-                .background(model.folder == node.url ? Color.accentColor.opacity(0.18) : .clear,
-                            in: RoundedRectangle(cornerRadius: 5))
+                .background(rowHighlight, in: RoundedRectangle(cornerRadius: 5))
+                .overlay {
+                    if isDropTargeted {
+                        RoundedRectangle(cornerRadius: 5).strokeBorder(Color.accentColor, lineWidth: 2)
+                    }
+                }
+                // A row takes only photos. Folders are pinned by dropping them beside the rows, so a
+                // row dragged a few points by accident and let go on the tree changes nothing.
+                .fileDropTarget(node.isAvailable ? .folder(node.url) : .nothing, isTargeted: $isDropTargeted) { urls, mode in
+                    model.transferPhotos(urls, to: node.url, mode: mode)
+                }
             }
             .padding(.leading, CGFloat(depth) * Layout.indent)
             .contextMenu { menu }
@@ -376,6 +396,11 @@ private struct FolderTreeRow: View {
         default:
             return 1
         }
+    }
+
+    private var rowHighlight: Color {
+        if isDropTargeted { return Color.accentColor.opacity(0.3) }
+        return model.folder == node.url ? Color.accentColor.opacity(0.18) : .clear
     }
 
     private func checkIfNeeded() {

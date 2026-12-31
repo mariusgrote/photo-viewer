@@ -83,6 +83,9 @@ final class BrowserModel: ObservableObject {
     @Published var imageRevision = 0
     @Published var isLoading = false
     @Published var errorMessage: String?
+    /// Photos waiting for the user to agree to delete them immediately, because their volume has
+    /// no Trash.
+    @Published var pendingDeletion: PendingDeletion?
     @Published var wrapMessage: String?
     @Published var restoreLastPosition: Bool {
         didSet { defaults.set(restoreLastPosition, forKey: "restoreLastPosition") }
@@ -100,6 +103,10 @@ final class BrowserModel: ObservableObject {
     private let watcher = FolderWatcher()
     private var fileChangeObserver: AnyCancellable?
     private var scanRevision = 0
+    /// The file name `refresh(selecting:)` asked for, kept until a scan of the open folder
+    /// completes, so a rescan that supersedes it, such as one the folder watcher starts for the
+    /// same new file, still selects it.
+    private var pendingSelectionName: String?
     private var folderSelectionRevision = 0
     private var folderToExpandIfEmpty: URL?
     /// The folder `selectFolder` is checking before it opens, if any.
@@ -201,6 +208,107 @@ final class BrowserModel: ObservableObject {
         return nil
     }
 
+    /// The window's undo manager, which file changes register with, so ⌘Z undoes them as in Finder.
+    weak var undoManager: UndoManager?
+
+    /// Moves or copies the photos among `urls` into `folder`, as a drop or Paste does. Files that
+    /// are not photos, or are already in the folder, are left out. When `folder` is open, the
+    /// first photo added is selected.
+    func transferPhotos(_ urls: [URL], to folder: URL, mode: TransferMode) {
+        Task {
+            let outcome = await Task.detached(priority: .userInitiated) {
+                PhotoFileTransfer.transfer(urls, into: folder, mode: mode)
+            }.value
+            if let message = Self.message(for: outcome, sources: urls) { errorMessage = message }
+            let moved = outcome.done.allSatisfy { if case .move = $0 { true } else { false } }
+            registerUndo(outcome.undo, actionName: moved ? "Move" : "Copy")
+            if let first = outcome.done.first?.result, folder.standardizedFileURL == self.folder {
+                refresh(selecting: first.lastPathComponent)
+            }
+        }
+    }
+
+    nonisolated static func message(for outcome: PhotoFileTransfer.Outcome, sources: [URL]) -> String? {
+        if !outcome.failures.isEmpty {
+            return "Some photos were not moved or copied.\n" + outcome.failures.joined(separator: "\n")
+        }
+        if outcome.done.isEmpty, !sources.contains(where: PhotoFileTransfer.isPhoto) {
+            return sources.count == 1 ? "Only photos can be added to a folder here." : "None of these files are photos."
+        }
+        return nil
+    }
+
+    /// Registers the steps that undo a file change. Undoing registers the steps that redo it.
+    private func registerUndo(_ steps: [FileStep], actionName: String) {
+        guard !steps.isEmpty, let undoManager else { return }
+        undoManager.registerUndo(withTarget: self) { model in
+            MainActor.assumeIsolated { model.performFileSteps(steps, actionName: actionName) }
+        }
+        undoManager.setActionName(actionName)
+    }
+
+    /// Runs undo or redo steps on the main thread: the opposite steps must register while the undo
+    /// manager is undoing, or it would take them for a new change. They are moves and trashing,
+    /// which are quick, except moving back across volumes.
+    private func performFileSteps(_ steps: [FileStep], actionName: String) {
+        let outcome = PhotoFileTransfer.perform(steps)
+        if !outcome.failures.isEmpty {
+            errorMessage = "Some files could not be put back.\n" + outcome.failures.joined(separator: "\n")
+        }
+        registerUndo(outcome.undo, actionName: actionName)
+    }
+
+    /// Moves photos to the Trash, as dragging them to the Dock's Trash does, so ⌘Z puts them back,
+    /// as in Finder. Photos on a volume without a Trash are deleted immediately if the user agrees.
+    func trashPhotos(_ urls: [URL]) {
+        Task {
+            let outcome = await Task.detached(priority: .userInitiated) {
+                PhotoFileTransfer.trash(urls)
+            }.value
+            registerUndo(outcome.undo, actionName: "Move to Trash")
+            let failure = outcome.failures.isEmpty ? nil
+                : "Some photos were not moved to the Trash.\n" + outcome.failures.joined(separator: "\n")
+            if outcome.untrashable.isEmpty {
+                if let failure { errorMessage = failure }
+            } else {
+                pendingDeletion = PendingDeletion(urls: outcome.untrashable, failureMessage: failure)
+            }
+        }
+    }
+
+    /// Answers the question whether to delete photos immediately: Delete deletes them, which can't
+    /// be undone, and Cancel leaves them.
+    func resolvePendingDeletion(delete: Bool) {
+        guard let pending = pendingDeletion else { return }
+        pendingDeletion = nil
+        guard delete else {
+            if let failure = pending.failureMessage { errorMessage = failure }
+            return
+        }
+        Task {
+            let failures = await Task.detached(priority: .userInitiated) {
+                PhotoFileTransfer.delete(pending.urls)
+            }.value
+            let messages = [pending.failureMessage,
+                            failures.isEmpty ? nil : "Some photos were not deleted.\n" + failures.joined(separator: "\n")]
+            let message = messages.compactMap { $0 }.joined(separator: "\n\n")
+            if !message.isEmpty { errorMessage = message }
+        }
+    }
+
+    /// Pins the folders among `urls`, as dropping them on the sidebar does.
+    func pinFolders(_ urls: [URL]) {
+        Task {
+            let folders = await Task.detached(priority: .userInitiated) {
+                urls.map(\.standardizedFileURL).filter { FolderNode.isDirectory($0) }
+            }.value
+            if folders.isEmpty {
+                errorMessage = "Only folders can be pinned."
+            }
+            folders.forEach(pin)
+        }
+    }
+
     func unpin(_ url: URL) {
         let normalized = url.standardizedFileURL
         roots.removeAll { $0.url == normalized }
@@ -263,6 +371,7 @@ final class BrowserModel: ObservableObject {
         photos = []
         selectedURL = nil
         selectedCaptureDate = nil
+        pendingSelectionName = nil
         if !restoring { isSingleView = false }
         watcher.watch(normalized) { [weak self] in
             self?.scheduleRefresh()
@@ -304,10 +413,14 @@ final class BrowserModel: ObservableObject {
         }
     }
 
-    func refresh(restoring: Bool = false) {
+    /// Rescans the folder. `selecting` is the file name of a photo to select once the scan finds
+    /// it, such as one just copied in. A name, because the scan may spell the folder differently,
+    /// such as through /private. A later rescan that supersedes this one selects it instead.
+    func refresh(restoring: Bool = false, selecting: String? = nil) {
         guard let folder else { return }
         scanRevision += 1
         let revision = scanRevision
+        if let selecting { pendingSelectionName = selecting }
         let sort = sortOrder
         let previous = selectedURL
         let captureDates = captureDates
@@ -328,14 +441,22 @@ final class BrowserModel: ObservableObject {
                 let earlier = self.photos
                 self.photos = photos
                 self.invalidateChangedImages(from: earlier, to: photos)
+                let copied = self.pendingSelectionName.flatMap { name in
+                    photos.first { $0.url.lastPathComponent == name }
+                }
+                self.pendingSelectionName = nil
                 if restoring, let path = self.defaults.string(forKey: "lastPhoto") {
                     self.selectedURL = photos.first { $0.url.path == path }?.url ?? photos.first?.url
                     self.isSingleView = self.defaults.bool(forKey: "lastSingleView") && !photos.isEmpty
                 } else {
-                    self.selectedURL = previous.flatMap { self.photoIndex[$0] }.map { photos[$0].url } ?? photos.first?.url
+                    self.selectedURL = copied?.url
+                        ?? previous.flatMap { self.photoIndex[$0] }.map { photos[$0].url } ?? photos.first?.url
                 }
                 if photos.isEmpty { self.isSingleView = false }
                 if self.selectedURL != previous { self.resetZoom() }
+                if copied != nil, !self.isSingleView {
+                    self.gridSelection.scrollRequest += 1
+                }
                 self.loadSelectedCaptureDate()
                 self.savePosition()
             case .failure(let error):
@@ -490,5 +611,23 @@ final class BrowserModel: ObservableObject {
     private func savePosition() {
         defaults.set(selectedURL?.path, forKey: "lastPhoto")
         defaults.set(isSingleView, forKey: "lastSingleView")
+    }
+}
+
+/// Photos that can't go to the Trash because their volume has none. Finder asks before deleting
+/// them immediately, with its wording.
+struct PendingDeletion: Equatable, Sendable {
+    var urls: [URL]
+    /// What went wrong with other photos, shown once the user has answered.
+    var failureMessage: String?
+
+    var title: String {
+        urls.count == 1 ? "Are you sure you want to delete “\(urls[0].lastPathComponent)”?"
+            : "Are you sure you want to delete these \(urls.count) items?"
+    }
+
+    var message: String {
+        urls.count == 1 ? "This item will be deleted immediately. You can’t undo this action."
+            : "These items will be deleted immediately. You can’t undo this action."
     }
 }

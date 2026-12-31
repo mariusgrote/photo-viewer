@@ -89,6 +89,40 @@ struct PhotoContextMenu: View {
     }
 }
 
+/// Actions offered when right-clicking the open folder's empty space in the grid, as Finder
+/// offers for a window's background.
+struct FolderContextMenu: View {
+    let model: BrowserModel
+
+    var body: some View {
+        if let folder = model.folder {
+            Button("Open in Finder") { NSWorkspace.shared.open(folder) }
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+            Divider()
+            if #available(macOS 15, *) {
+                pasteButton(into: folder, mode: .copy)
+                    .modifierKeyAlternate(.option) { pasteButton(into: folder, mode: .move) }
+            } else {
+                pasteButton(into: folder, mode: .copy)
+                pasteButton(into: folder, mode: .move)
+            }
+            Divider()
+            Picker("Sort By", selection: Binding(get: { model.sortOrder }, set: { model.sortOrder = $0 })) {
+                ForEach(PhotoSort.allCases) { Text($0.title).tag($0) }
+            }
+            Button("Refresh Folder") { model.refresh() }
+        }
+    }
+
+    /// Paste copies files copied in Finder; Move Item Here moves them, as Finder's ⌥ alternate does.
+    private func pasteButton(into folder: URL, mode: TransferMode) -> some View {
+        Button(mode == .move ? "Move Item Here" : "Paste") {
+            model.transferPhotos(PhotoFileTransfer.fileURLs(on: .general), to: folder, mode: mode)
+        }
+        .disabled(!PhotoFileTransfer.hasFileURLs(on: .general))
+    }
+}
+
 /// Names the app that opens a file type, cached per extension because menus are built for every cell.
 @MainActor
 enum DefaultApp {

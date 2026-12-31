@@ -193,6 +193,25 @@ final class PhotoFileTransferTests: XCTestCase {
         XCTAssertTrue(undoManager.canRedo)
     }
 
+    /// The folder watcher sees a photo moved in and rescans, which can supersede the rescan that
+    /// selects that photo. The new photo is still selected.
+    func testASupersedingRescanStillSelectsTheAddedPhoto() async throws {
+        let folder = try makeFolder("folder")
+        _ = try makeFile("a.jpg", in: folder)
+        _ = try makeFile("b.jpg", in: folder)
+
+        let model = BrowserModel(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)))
+        model.selectFolder(folder)
+        await waitUntil { model.photos.count == 2 && !model.isLoading }
+        XCTAssertEqual(model.selectedPhoto?.name, "a.jpg")
+
+        model.refresh(selecting: "b.jpg")
+        model.refresh()
+        await waitUntil { !model.isLoading }
+
+        XCTAssertEqual(model.selectedPhoto?.name, "b.jpg")
+    }
+
     func testTrashingSkipsPhotosAlreadyGoneAndCanBeUndone() throws {
         let folder = try makeFolder("folder")
         let photo = try makeFile("a.jpg", in: folder)

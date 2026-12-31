@@ -103,6 +103,10 @@ final class BrowserModel: ObservableObject {
     private let watcher = FolderWatcher()
     private var fileChangeObserver: AnyCancellable?
     private var scanRevision = 0
+    /// The file name `refresh(selecting:)` asked for, kept until a scan of the open folder
+    /// completes, so a rescan that supersedes it, such as one the folder watcher starts for the
+    /// same new file, still selects it.
+    private var pendingSelectionName: String?
     private var folderSelectionRevision = 0
     private var folderToExpandIfEmpty: URL?
     /// The folder `selectFolder` is checking before it opens, if any.
@@ -367,6 +371,7 @@ final class BrowserModel: ObservableObject {
         photos = []
         selectedURL = nil
         selectedCaptureDate = nil
+        pendingSelectionName = nil
         if !restoring { isSingleView = false }
         watcher.watch(normalized) { [weak self] in
             self?.scheduleRefresh()
@@ -410,11 +415,12 @@ final class BrowserModel: ObservableObject {
 
     /// Rescans the folder. `selecting` is the file name of a photo to select once the scan finds
     /// it, such as one just copied in. A name, because the scan may spell the folder differently,
-    /// such as through /private.
+    /// such as through /private. A later rescan that supersedes this one selects it instead.
     func refresh(restoring: Bool = false, selecting: String? = nil) {
         guard let folder else { return }
         scanRevision += 1
         let revision = scanRevision
+        if let selecting { pendingSelectionName = selecting }
         let sort = sortOrder
         let previous = selectedURL
         let captureDates = captureDates
@@ -435,7 +441,10 @@ final class BrowserModel: ObservableObject {
                 let earlier = self.photos
                 self.photos = photos
                 self.invalidateChangedImages(from: earlier, to: photos)
-                let copied = selecting.flatMap { name in photos.first { $0.url.lastPathComponent == name } }
+                let copied = self.pendingSelectionName.flatMap { name in
+                    photos.first { $0.url.lastPathComponent == name }
+                }
+                self.pendingSelectionName = nil
                 if restoring, let path = self.defaults.string(forKey: "lastPhoto") {
                     self.selectedURL = photos.first { $0.url.path == path }?.url ?? photos.first?.url
                     self.isSingleView = self.defaults.bool(forKey: "lastSingleView") && !photos.isEmpty

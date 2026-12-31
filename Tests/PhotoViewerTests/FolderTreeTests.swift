@@ -89,6 +89,24 @@ final class FolderTreeTests: XCTestCase {
         XCTAssertTrue(filter(roots, "missing").isEmpty)
     }
 
+    func testArrowKeysStepThroughMatchesAndStopAtTheEnds() {
+        let matches = ["A", "B", "C"]
+        XCTAssertEqual(FolderTreeFilter.step(matches, from: nil, by: 1), "A")
+        XCTAssertEqual(FolderTreeFilter.step(matches, from: "elsewhere", by: -1), "C")
+        XCTAssertEqual(FolderTreeFilter.step(matches, from: "A", by: 1), "B")
+        XCTAssertEqual(FolderTreeFilter.step(matches, from: "B", by: -1), "A")
+        XCTAssertEqual(FolderTreeFilter.step(matches, from: "C", by: 1), "C")
+        XCTAssertEqual(FolderTreeFilter.step(matches, from: "A", by: -1), "A")
+        XCTAssertNil(FolderTreeFilter.step([String](), from: "A", by: 1))
+    }
+
+    func testReturnChoosesTheBrowsedMatchOrTheFirst() {
+        XCTAssertEqual(FolderTreeFilter.chosen(["A", "B"], current: "B"), "B")
+        XCTAssertEqual(FolderTreeFilter.chosen(["A", "B"], current: "elsewhere"), "A")
+        XCTAssertEqual(FolderTreeFilter.chosen(["A", "B"], current: nil), "A")
+        XCTAssertNil(FolderTreeFilter.chosen([String](), current: "A"))
+    }
+
     func testFilterUsesOnlyLoadedNodesWithoutReadingDisk() async throws {
         let root = try makeTree(["Trips/Alpine Lake", "Trips/Coast", "Other"])
         defer { try? FileManager.default.removeItem(at: root) }
@@ -295,6 +313,20 @@ final class FolderTreeTests: XCTestCase {
     }
 
     // MARK: Layout
+
+    func testClearingTheFilterKeepsTheRowAtItsHeight() {
+        func y(_ top: CGFloat) -> CGFloat {
+            FolderSidebarLayout.anchorKeepingRow(top: top, height: 20, viewportHeight: 420).y
+        }
+        XCTAssertEqual(y(0), 0)
+        XCTAssertEqual(y(200), 0.5)
+        XCTAssertEqual(y(400), 1)
+        // Rows partly scrolled out of view come back fully into view.
+        XCTAssertEqual(y(-8), 0)
+        XCTAssertEqual(y(410), 1)
+        // With the row anchored at y, its top lands at y × (viewport − row height).
+        XCTAssertEqual(y(120) * 400, 120, accuracy: 0.001)
+    }
 
     func testFittingWidthUsesDepthAndClampsToWindow() {
         let shallow = FolderSidebarLayout.rowWidth(textWidth: 100, depth: 0, scrollerWidth: 0)

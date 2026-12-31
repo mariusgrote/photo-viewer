@@ -174,6 +174,8 @@ struct ContentView: View {
                 shortcut("Select tab 1–9", "⌘1–⌘9")
                 shortcut("Open folder", "⌘O")
                 shortcut("Filter folders", "⌘F")
+                shortcut("Open next / previous match", "↓ / ↑ in filter")
+                shortcut("Keep folder / clear filter", "Return / Escape")
                 shortcut("Switch grid / photo", "Space / G")
                 shortcut("Move through photos", "← →")
                 shortcut("Move through grid", "Arrow keys")
@@ -344,8 +346,10 @@ private struct ThumbnailCell: View, Equatable {
         }
         .padding(PhotoGridLayout.cellPadding)
         .contentShape(Rectangle())
-        .onTapGesture(count: 2, perform: onOpen)
-        .onTapGesture(count: 1, perform: onSelect)
+        // A click on a photo ends editing in the folder filter, so Space opens the photo
+        // instead of typing into the field.
+        .onTapGesture(count: 2) { endTextEditing(); onOpen() }
+        .onTapGesture(count: 1) { endTextEditing(); onSelect() }
         .task(id: "\(photo.url.path)|\(photo.signature.cacheIdentity)|\(pixelSize)|\(imageRevision)") {
             image = nil
             let loaded = await pipeline.image(for: photo, maxPixel: pixelSize)
@@ -355,4 +359,10 @@ private struct ThumbnailCell: View, Equatable {
         .accessibilityLabel(photo.name)
         .modifier(SelectionHighlight(url: photo.url, selection: selection))
     }
+}
+
+/// Moves keyboard focus from a text field back to the window, where the app's shortcuts apply.
+@MainActor func endTextEditing() {
+    guard let window = NSApp.keyWindow, window.firstResponder is NSText else { return }
+    window.makeFirstResponder(nil)
 }

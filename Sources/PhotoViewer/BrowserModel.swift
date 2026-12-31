@@ -102,8 +102,27 @@ final class BrowserModel: ObservableObject {
     private var scanRevision = 0
     private var folderSelectionRevision = 0
     private var folderToExpandIfEmpty: URL?
+    /// The folder `selectFolder` is checking before it opens, if any.
+    private var pendingFolder: URL?
+    /// A folder the user expanded or collapsed while it was being opened. Its auto-expansion is
+    /// skipped so it doesn't undo their choice.
+    private var folderExpandedByUser: URL?
+    /// Whether the open folder's last scan failed, so selecting it again retries.
+    private var scanFailed = false
     private var wrapRevision = 0
     var onPinnedFoldersChanged: (([URL]) -> Void)?
+
+    /// The folder last asked for: the one being opened, else the open folder. Opening checks the
+    /// disk first, so this leads `folder` while the user steps through folders, and falls back to
+    /// it when opening fails or another request, such as Open Folder, supersedes it.
+    var requestedFolder: URL? { pendingFolder ?? folder }
+
+    /// Expands or collapses a folder in the tree at the user's request.
+    func toggleExpansion(of node: FolderNode) {
+        folderExpandedByUser = node.url
+        if folderToExpandIfEmpty == node.url { folderToExpandIfEmpty = nil }
+        node.toggleExpansion()
+    }
 
     /// Each photo's position in `photos`, so selection lookups stay fast in large folders.
     private var photoIndex: [URL: Int] = [:]
@@ -148,6 +167,7 @@ final class BrowserModel: ObservableObject {
 
     func openFolders(_ urls: [URL]) {
         folderSelectionRevision += 1
+        pendingFolder = nil
         let revision = folderSelectionRevision
         Task.detached(priority: .userInitiated) {
             let folders = urls.map(\.standardizedFileURL).filter { FolderNode.isDirectory($0) }
@@ -201,10 +221,29 @@ final class BrowserModel: ObservableObject {
         let normalized = url.standardizedFileURL
         folderSelectionRevision += 1
         let revision = folderSelectionRevision
+        pendingFolder = normalized == folder ? nil : normalized
+        // The open folder stays as it is: rescanning would empty and refill the grid. Refresh
+        // Folder rescans on request. Bumping the revision above still drops a pending selection.
+        // Selecting it again still says when it has gone, and retries a scan that failed.
+        if normalized == folder, !restoring {
+            isSingleView = false
+            let retry = scanFailed
+            Task.detached(priority: .userInitiated) {
+                let available = FolderNode.isDirectory(normalized)
+                await MainActor.run {
+                    guard self.folderSelectionRevision == revision, self.folder == normalized else { return }
+                    if !available { self.errorMessage = "This folder is not available." }
+                    else if retry { self.refresh() }
+                }
+            }
+            return
+        }
+        folderExpandedByUser = nil
         Task.detached(priority: .userInitiated) {
             let available = FolderNode.isDirectory(normalized)
             await MainActor.run {
                 guard self.folderSelectionRevision == revision else { return }
+                self.pendingFolder = nil
                 if available { self.activateFolder(normalized, restoring: restoring) }
                 else if !restoring { self.errorMessage = "This folder is not available." }
             }
@@ -212,7 +251,10 @@ final class BrowserModel: ObservableObject {
     }
 
     private func activateFolder(_ normalized: URL, restoring: Bool) {
-        folderToExpandIfEmpty = restoring ? nil : normalized
+        // A failed scan belongs to the folder it scanned, so selecting the new one again while it
+        // scans doesn't restart its scan.
+        scanFailed = false
+        folderToExpandIfEmpty = restoring || folderExpandedByUser == normalized ? nil : normalized
         folder = normalized
         defaults.set(normalized.path, forKey: "lastFolder")
         errorMessage = nil
@@ -278,6 +320,7 @@ final class BrowserModel: ObservableObject {
             self.isLoading = false
             switch result {
             case .success(let photos):
+                self.scanFailed = false
                 if self.folderToExpandIfEmpty == folder {
                     self.folderToExpandIfEmpty = nil
                     if photos.isEmpty { self.roots.forEach { $0.expandFolder(folder) } }
@@ -296,6 +339,7 @@ final class BrowserModel: ObservableObject {
                 self.loadSelectedCaptureDate()
                 self.savePosition()
             case .failure(let error):
+                self.scanFailed = true
                 self.folderToExpandIfEmpty = nil
                 self.errorMessage = error.localizedDescription
                 self.photos = []

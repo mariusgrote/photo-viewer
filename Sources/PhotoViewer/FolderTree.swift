@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import SwiftUI
 
 /// What the sidebar knows about a folder's subfolders before it has listed them.
 enum SubfolderState: Equatable {
@@ -401,6 +402,22 @@ enum FolderTreeFilter {
         return collect(roots, depth: 0)
     }
 
+    /// The match ↑ or ↓ moves to from the folder being browsed. It stops at the ends of the
+    /// list, and starts at the first or last match when the browsed folder is not a match.
+    static func step<Key: Equatable>(_ matches: [Key], from current: Key?, by offset: Int) -> Key? {
+        guard !matches.isEmpty else { return nil }
+        guard let index = current.flatMap(matches.firstIndex(of:)) else {
+            return offset < 0 ? matches.last : matches.first
+        }
+        return matches[min(max(index + offset, 0), matches.count - 1)]
+    }
+
+    /// The match Return chooses: the folder being browsed if it matches, else the first match.
+    static func chosen<Key: Equatable>(_ matches: [Key], current: Key?) -> Key? {
+        if let current, matches.contains(current) { return current }
+        return matches.first
+    }
+
     @MainActor
     static func lines(roots: [FolderNode], query: String) -> [FolderTreeLine<FolderNode>] {
         lines(roots: roots, query: query, name: \.name) { $0.isExpanded ? $0.children : [] }
@@ -446,6 +463,15 @@ enum FolderSidebarLayout {
         let widest = rows.map { rowWidth(textWidth: $0.textWidth, depth: $0.depth, scrollerWidth: scrollerWidth) }
             .max() ?? minimumWidth
         return clamp(widest, windowWidth: windowWidth, detailsWidth: detailsWidth)
+    }
+
+    /// The `scrollTo` anchor that puts a row back at `top` in the viewport. `scrollTo` lines up
+    /// the anchor point of the row with the same point of the viewport, so the fraction is the
+    /// row's top over the space left beside the row. A row partly off screen is brought fully in.
+    static func anchorKeepingRow(top: CGFloat, height: CGFloat, viewportHeight: CGFloat) -> UnitPoint {
+        let room = viewportHeight - height
+        guard room > 0 else { return .top }
+        return UnitPoint(x: 0, y: min(max(top / room, 0), 1))
     }
 
     static func textWidth(_ name: String) -> CGFloat {

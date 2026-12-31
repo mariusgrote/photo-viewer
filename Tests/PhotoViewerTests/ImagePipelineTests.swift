@@ -72,6 +72,25 @@ final class ImagePipelineTests: XCTestCase {
         XCTAssertEqual(cached.size.height, 16)
     }
 
+    func testThumbnailFallsBackToClosestCachedGridSize() async throws {
+        let order = DecodeOrder()
+        let pipeline = ImagePipeline { url, _ in order.record(url) }
+        let photo = Photo(url: Self.url("a.png"), modifiedAt: nil, capturedAt: nil)
+        let other = Photo(url: Self.url("b.png"), modifiedAt: nil, capturedAt: nil)
+        XCTAssertNil(pipeline.cachedThumbnail(for: photo, maxPixel: 384))
+
+        let small = await pipeline.image(for: photo, maxPixel: 256)
+        let large = await pipeline.image(for: photo, maxPixel: 640)
+        _ = await pipeline.image(for: photo, maxPixel: ImagePipeline.photoViewPixelSize)
+        _ = await pipeline.image(for: other, maxPixel: 384)
+
+        XCTAssertIdentical(pipeline.cachedThumbnail(for: photo, maxPixel: 384), small)
+        XCTAssertIdentical(pipeline.cachedThumbnail(for: photo, maxPixel: 512), large)
+        // The photo view's image is not a thumbnail.
+        XCTAssertIdentical(pipeline.cachedThumbnail(for: photo, maxPixel: 896), large)
+        XCTAssertEqual(order.names, ["a.png", "a.png", "a.png", "b.png"])
+    }
+
     func testCancelledRequestDoesNotDecode() async throws {
         let decoder = RecordingDecoder()
         let pipeline = ImagePipeline(decodeLimit: 1, decoder: { decoder.decode($0, maxPixel: $1.longerSide) })

@@ -11,6 +11,8 @@ struct PhotoViewerView: View {
     /// The grid thumbnail of a photo that had none cached, shown until the photo is decoded.
     @State private var preview: (url: URL, image: NSImage)?
     @State private var showFullScreenInfo = false
+    /// The image key that has been loading longer than `PhotoLoadingIndicator.delay`.
+    @State private var slowImageKey: String?
     @State private var overlayRevision = 0
 
     var body: some View {
@@ -25,6 +27,9 @@ struct PhotoViewerView: View {
                     ?? (preview?.url == $0.url ? preview?.image : nil)
             }
             let fallbackImage = loadedURL == photo?.url ? image : nil
+            // Still decoding: what is on screen, if anything, is a stand-in at a lower resolution.
+            let isLoading = photo != nil && visibleImage == nil && loadedKey != imageKey
+            let showsLoading = isLoading && slowImageKey == imageKey
             ZStack {
                 Color.black
                 if let photo, let image = visibleImage ?? fallbackImage ?? previewImage {
@@ -36,7 +41,7 @@ struct PhotoViewerView: View {
                                       onZoom: model.setZoomScale,
                                       onDoubleClick: model.toggleZoom)
                         .clipped()
-                } else {
+                } else if showsLoading {
                     ProgressView().tint(.white)
                 }
                 if let message = model.wrapMessage {
@@ -68,6 +73,16 @@ struct PhotoViewerView: View {
                     .background(.black.opacity(0.68))
                 }
             }
+            .overlay(alignment: .topLeading) {
+                ZStack {
+                    if showsLoading, (fallbackImage ?? previewImage) != nil {
+                        PhotoLoadingIndicator()
+                            .padding(12)
+                            .transition(.opacity)
+                    }
+                }
+                .animation(.easeInOut(duration: 0.2), value: showsLoading)
+            }
             .overlay(alignment: .topTrailing) {
                 if !model.isFullScreen || showFullScreenInfo {
                     zoomControls
@@ -87,6 +102,13 @@ struct PhotoViewerView: View {
             }
             .task(id: "\(photo?.url.path ?? "")|\(model.imageRevision)|\(model.isSingleView || model.isFullScreen)") {
                 await rotation.evaluate(model.isSingleView || model.isFullScreen ? photo?.url : nil)
+            }
+            .task(id: imageKey) {
+                // Most photos decode before this, so the indicator only appears for slow ones,
+                // such as a cloud file still downloading, instead of flickering on every step.
+                try? await Task.sleep(for: PhotoLoadingIndicator.delay)
+                // Only write while still loading, so a photo that has decoded is not redrawn for nothing.
+                if !Task.isCancelled, loadedKey != imageKey { slowImageKey = imageKey }
             }
             .task(id: "\(imageKey)|\(model.isSingleView)|\(model.isFullScreen)") {
                 guard model.isSingleView || model.isFullScreen, let photo else { return }
@@ -217,6 +239,27 @@ struct PhotoViewerView: View {
             try? await Task.sleep(for: .seconds(1.5))
             if overlayRevision == revision { showFullScreenInfo = false }
         }
+    }
+}
+
+/// Tells the user that the photo on screen is a lower-resolution stand-in, such as the grid
+/// thumbnail, while the photo itself still decodes or downloads.
+struct PhotoLoadingIndicator: View {
+    /// How long a photo may take before the indicator appears. Photos on disk decode well within it.
+    static let delay: Duration = .milliseconds(500)
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ProgressView().controlSize(.mini).tint(.white)
+            Text("Loading full resolution…")
+        }
+        .font(.caption)
+        .foregroundStyle(.white)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 8))
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
     }
 }
 

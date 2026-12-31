@@ -13,7 +13,7 @@
 - Images fit the window by default. Actual size and pan are available.
 - Filename sort is the default. Capture-date sort uses file modification date when capture metadata is absent. The choice is remembered.
 - The grid has a thumbnail-size slider and readable filenames.
-- Photo view preloads nearby images at display resolution. A cached thumbnail serves as an immediate preview if the full image is still decoding.
+- Photo view preloads nearby images at display resolution. A cached thumbnail serves as an immediate preview if the full image is still decoding. If the photo takes longer than half a second, such as a cloud file still downloading, a "Loading full resolution…" badge says the preview is not the photo itself; the delay keeps it from flickering on photos that decode quickly. The spinner for a photo with no preview waits the same delay.
 - Finder changes in the current folder update the photo set.
 - Frequent viewing actions use keyboard shortcuts. The `?` panel lists them.
 - Windows and native macOS tabs each keep independent browsing state. Pinned folders are shared across them. Opening several folders from Finder creates one tab per folder.

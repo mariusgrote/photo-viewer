@@ -8,10 +8,10 @@ struct FolderSidebarView: View {
     @ObservedObject var tree: FolderTreeObserver
     @Binding var width: CGFloat
     let isActive: Bool
-    @State private var query = ""
+    @ViewState private var query = ""
     @FocusState private var filterFocused: Bool
-    @State private var positions = FolderRowPositions()
-    @State private var isDropTargeted = false
+    @ViewState private var positions = FolderRowPositions()
+    @ViewState private var isDropTargeted = false
 
     init(model: BrowserModel, width: Binding<CGFloat>, isActive: Bool) {
         self.model = model
@@ -326,8 +326,8 @@ private struct FolderTreeRow: View {
     let isActive: Bool
     /// Called with the click count, so a double-click can end filtering.
     let onOpen: (Int) -> Void
-    @State private var isOnScreen = false
-    @State private var isDropTargeted = false
+    @ViewState private var isOnScreen = false
+    @ViewState private var isDropTargeted = false
 
     private typealias Layout = FolderSidebarLayout
 

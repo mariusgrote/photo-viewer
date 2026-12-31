@@ -8,15 +8,36 @@ struct VolumeID: Hashable, Sendable {
 
     /// Found from the path and the kernel's list of mounts, without asking the volume itself, so
     /// it never waits for one that doesn't answer.
-    init(_ url: URL) { self.init(path: url.path, mounts: Self.mountPoints()) }
+    init(_ url: URL) { self.init(path: url.path, mounts: Self.mounts.current()) }
 
-    init(path: String, mounts: [String], home: String = NSHomeDirectory()) {
+    init(path: String, mounts: [String], home: String? = nil) {
+        let home = home ?? Self.home
         for provider in ["\(home)/Library/CloudStorage/", "\(home)/Library/Mobile Documents/"]
             where path.hasPrefix(provider) {
             self.path = provider + (path.dropFirst(provider.count).split(separator: "/").first ?? "")
             return
         }
         self.path = mounts.filter { path == $0 || path.hasPrefix($0 + "/") }.max { $0.count < $1.count } ?? "/"
+    }
+
+    private static let home = NSHomeDirectory()
+    private static let mounts = MountList()
+
+    /// The mounts, read at most once a second: every photo request asks which drive it is for, and
+    /// reading the list each time took most of that, on the main thread.
+    private final class MountList: @unchecked Sendable {
+        private let lock = NSLock()
+        private var list: (paths: [String], readAt: ContinuousClock.Instant)?
+
+        func current() -> [String] {
+            lock.withLock {
+                let now = ContinuousClock.now
+                if let list, now - list.readAt < .seconds(1) { return list.paths }
+                let paths = VolumeID.mountPoints()
+                list = (paths, now)
+                return paths
+            }
+        }
     }
 
     private static func mountPoints() -> [String] {

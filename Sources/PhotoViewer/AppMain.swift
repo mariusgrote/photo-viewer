@@ -18,7 +18,8 @@ private final class BrowserSession {
 
 @main
 @MainActor
-final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
+final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation,
+    @preconcurrency NSServicesMenuRequestor {
     private var sessions: [ObjectIdentifier: BrowserSession] = [:]
     private var pendingOpenURLs: [URL] = []
     private var eventMonitor: Any?
@@ -149,6 +150,20 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
                                   action: #selector(toggleRestoreLastPosition))
         restoreItem.state = model.restoreLastPosition ? .on : .off
         appMenu.addItem(.separator())
+        // The standard items every Mac app has, which AppKit handles.
+        let servicesItem = appMenu.addItem(withTitle: "Services", action: nil, keyEquivalent: "")
+        let servicesMenu = NSMenu(title: "Services")
+        servicesItem.submenu = servicesMenu
+        NSApp.servicesMenu = servicesMenu
+        // Services such as Set Desktop Picture take the selected photo's file (send only).
+        NSApp.registerServicesMenuSendTypes(Self.serviceSendTypes, returnTypes: [])
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Hide Photo Viewer", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)),
+                        keyEquivalent: "h").keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)),
+                        keyEquivalent: "")
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit Photo Viewer", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         main.addItem(appItem)
@@ -239,21 +254,29 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
                 modifiers: [.command, .shift])
         addItem("Refresh Subfolders", to: viewMenu, action: #selector(refreshSubfolders))
         viewMenu.addItem(.separator())
-        addItem("Full Screen", to: viewMenu, action: #selector(toggleFullScreen), key: "f",
+        addItem("Enter Full Screen", to: viewMenu, action: #selector(toggleFullScreen), key: "f",
                 modifiers: [.control, .command])
+        viewMenu.addItem(.separator())
+        // Finder and Safari keep the tab bar items in the View menu.
+        viewMenu.addItem(withTitle: "Show Tab Bar", action: #selector(NSWindow.toggleTabBar(_:)), keyEquivalent: "t")
+            .keyEquivalentModifierMask = [.command, .shift]
+        viewMenu.addItem(withTitle: "Show All Tabs", action: #selector(NSWindow.toggleTabOverview(_:)),
+                         keyEquivalent: "\\").keyEquivalentModifierMask = [.command, .shift]
         viewItem.submenu = viewMenu
         main.addItem(viewItem)
 
         let windowItem = NSMenuItem()
         let windowMenu = NSMenu(title: "Window")
-        windowMenu.addItem(withTitle: "Show Tab Bar", action: #selector(NSWindow.toggleTabBar(_:)),
-                           keyEquivalent: "")
-        windowMenu.addItem(withTitle: "Show All Tabs", action: #selector(NSWindow.toggleTabOverview(_:)),
-                           keyEquivalent: "")
+        windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        let minimizeAll = windowMenu.addItem(withTitle: "Minimize All", action: #selector(NSApplication.miniaturizeAll(_:)),
+                                             keyEquivalent: "m")
+        minimizeAll.keyEquivalentModifierMask = [.command, .option]
+        minimizeAll.isAlternate = true
+        windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
         windowMenu.addItem(.separator())
-        addItem("Previous Tab", to: windowMenu, action: #selector(previousTab(_:)),
+        addItem("Show Previous Tab", to: windowMenu, action: #selector(previousTab(_:)),
                 key: "\t", modifiers: [.control, .shift])
-        addItem("Next Tab", to: windowMenu, action: #selector(nextTab(_:)),
+        addItem("Show Next Tab", to: windowMenu, action: #selector(nextTab(_:)),
                 key: "\t", modifiers: [.control])
         for number in 1...9 {
             let item = addItem("Select Tab \(number)", to: windowMenu,
@@ -266,6 +289,9 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
                            keyEquivalent: "")
         windowMenu.addItem(withTitle: "Merge All Windows", action: #selector(NSWindow.mergeAllWindows(_:)),
                            keyEquivalent: "")
+        windowMenu.addItem(.separator())
+        windowMenu.addItem(withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)),
+                           keyEquivalent: "")
         windowItem.submenu = windowMenu
         main.addItem(windowItem)
         NSApp.windowsMenu = windowMenu
@@ -275,6 +301,7 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
         addItem("Keyboard Shortcuts", to: helpMenu, action: #selector(showShortcuts), key: "?")
         helpItem.submenu = helpMenu
         main.addItem(helpItem)
+        NSApp.helpMenu = helpMenu
 
         NSApp.mainMenu = main
     }
@@ -291,6 +318,10 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         guard let activeSession else { return false }
         let model = activeSession.model
+        if menuItem.action == #selector(toggleFullScreen) {
+            // Set before the guard below, so the title isn't stale while a sheet or error is showing.
+            menuItem.title = model.isFullScreen ? "Exit Full Screen" : "Enter Full Screen"
+        }
         if model.showShortcuts || model.errorMessage != nil || model.pendingDeletion != nil
             || activeSession.rotation.errorMessage != nil {
             return menuItem.action == #selector(NSApplication.terminate(_:))
@@ -357,6 +388,43 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
             return (activeSession.window.tabGroup?.windows.count ?? 0) > 1
         default:
             return true
+        }
+        return true
+    }
+
+    // MARK: Services
+
+    private static let filenamesType = NSPasteboard.PasteboardType("NSFilenamesPboardType")
+    private static let serviceSendTypes: [NSPasteboard.PasteboardType] = [.fileURL, filenamesType]
+
+    /// The photo the Services menu acts on: the one selected in the key window's grid or shown in
+    /// its photo view. None while a text field is being edited, so the filter field keeps the
+    /// text services, or while the shortcuts sheet or an error is showing.
+    private var servicesPhotoURL: URL? {
+        guard let session = session(for: NSApp.keyWindow),
+              !(session.window.firstResponder is NSText),
+              !session.model.showShortcuts, session.model.errorMessage == nil, session.model.pendingDeletion == nil,
+              session.rotation.errorMessage == nil else { return nil }
+        return session.model.selectedPhoto?.url
+    }
+
+    /// AppKit passes this along the responder chain and then to the window's and the
+    /// application's delegates, both of which are this object.
+    @objc func validRequestor(forSendType sendType: NSPasteboard.PasteboardType?,
+                              returnType: NSPasteboard.PasteboardType?) -> Any? {
+        guard returnType == nil, let sendType, Self.serviceSendTypes.contains(sendType),
+              servicesPhotoURL != nil else { return nil }
+        return self
+    }
+
+    func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
+        guard let url = servicesPhotoURL else { return false }
+        let wanted = types.filter(Self.serviceSendTypes.contains)
+        guard !wanted.isEmpty else { return false }
+        pboard.declareTypes(wanted, owner: nil)
+        for type in wanted {
+            if type == .fileURL { pboard.setString(url.absoluteString, forType: .fileURL) }
+            else { pboard.setPropertyList([url.path], forType: type) }
         }
         return true
     }

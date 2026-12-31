@@ -312,6 +312,28 @@ final class FolderTreeTests: XCTestCase {
         XCTAssertTrue(node.children.first === child)
     }
 
+    func testSlowListingTimesOutAsRetryableAndAcceptsALateResult() async {
+        let gate = DispatchSemaphore(value: 0)
+        let child = URL(fileURLWithPath: "/slow/child", isDirectory: true)
+        let node = FolderNode(URL(fileURLWithPath: "/slow", isDirectory: true),
+                              scheduler: SubfolderProbeScheduler(probe: { _ in .present }),
+                              timeout: .milliseconds(100)) { _ in
+            gate.wait()
+            return [child]
+        }
+        node.toggleExpansion()
+        XCTAssertTrue(node.isLoadingChildren)
+        await waitUntil { node.loadError != nil }
+        XCTAssertEqual(node.loadError, "The folder is not responding.")
+        XCTAssertFalse(node.isLoadingChildren)
+        XCTAssertTrue(node.mayHaveSubfolders)
+
+        gate.signal()
+        await waitUntil { node.hasLoadedChildren }
+        XCTAssertEqual(node.children.map(\.url), [child])
+        XCTAssertNil(node.loadError)
+    }
+
     // MARK: Layout
 
     func testClearingTheFilterKeepsTheRowAtItsHeight() {

@@ -45,24 +45,6 @@ enum PhotoSort: String, CaseIterable, Identifiable {
     var title: String { self == .filename ? "Filename" : "Capture Date" }
 }
 
-/// Runs blocking file and metadata reads on a few GCD threads instead of the cooperative pool,
-/// so a slow or cloud-backed folder cannot starve Swift concurrency.
-enum PhotoFileIO {
-    nonisolated private static let queue: OperationQueue = {
-        let queue = OperationQueue()
-        queue.name = "PhotoViewer.PhotoFileIO"
-        queue.maxConcurrentOperationCount = 3
-        queue.qualityOfService = .userInitiated
-        return queue
-    }()
-
-    nonisolated static func run<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
-        await withCheckedContinuation { continuation in
-            queue.addOperation { continuation.resume(returning: work()) }
-        }
-    }
-}
-
 /// Remembers each file's capture date, including its absence, until the file's signature changes.
 final class CaptureDateCache: @unchecked Sendable {
     static let shared = CaptureDateCache()

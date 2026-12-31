@@ -150,6 +150,26 @@ final class ImagePipelineTests: XCTestCase {
         XCTAssertEqual(order.names, ["busy.jpg", "shown.jpg", "next.jpg"])
     }
 
+    func testPhotosOnAStuckDriveDoNotHoldUpOthers() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        let cloud = NSHomeDirectory() + "/Library/CloudStorage/Test-\(UUID().uuidString)"
+        let pipeline = ImagePipeline(decodeLimit: 1) { url, _ in
+            if url.path.hasPrefix(cloud) { gate.wait() }
+            return CGContext(data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 0,
+                             space: CGColorSpaceCreateDeviceRGB(),
+                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage()
+        }
+        let stuck = Photo(url: URL(fileURLWithPath: cloud + "/a.jpg"), modifiedAt: nil, capturedAt: nil)
+        let local = Photo(url: URL(fileURLWithPath: "/tmp/a.jpg"), modifiedAt: nil, capturedAt: nil)
+        let waiting = Task { await pipeline.image(for: stuck, maxPixel: 256) }
+        try await Task.sleep(for: .milliseconds(50))
+
+        let image = await pipeline.image(for: local, maxPixel: 256)
+        XCTAssertNotNil(image)
+        gate.signal()
+        _ = await waiting.value
+    }
+
     func testRequestJoiningAnAbandonedDecodeStillGetsTheImage() async throws {
         let decoder = RecordingDecoder()
         let pipeline = ImagePipeline(decodeLimit: 1, decoder: { decoder.decode($0, maxPixel: $1.longerSide) })

@@ -308,41 +308,86 @@ final class BrowserModelTests: XCTestCase {
         XCTAssertFalse(node.isExpanded)
     }
 
-    func testRequestedFolderLeadsTheOpenFolderUntilItOpens() async throws {
-        let first = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let second = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: first, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: second, withIntermediateDirectories: true)
-        defer {
-            try? FileManager.default.removeItem(at: first)
-            try? FileManager.default.removeItem(at: second)
-        }
-        let model = BrowserModel(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)), restoreOnLaunch: false)
-        model.selectFolder(first)
-        await waitUntil { model.folder == first.standardizedFileURL && !model.isLoading }
-        XCTAssertEqual(model.requestedFolder, first.standardizedFileURL)
-
-        model.selectFolder(second)
-        XCTAssertEqual(model.requestedFolder, second.standardizedFileURL)
-        await waitUntil { model.folder == second.standardizedFileURL }
-        XCTAssertEqual(model.requestedFolder, second.standardizedFileURL)
-    }
-
-    func testRequestedFolderFallsBackToTheOpenFolderWhenOpeningFails() async throws {
+    func testFolderThatIsGoneGoesBackToTheOneShownBefore() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data().write(to: root.appendingPathComponent("a.jpg"))
+        try Data().write(to: root.appendingPathComponent("b.jpg"))
         defer { try? FileManager.default.removeItem(at: root) }
         let model = BrowserModel(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)), restoreOnLaunch: false)
         model.selectFolder(root)
-        await waitUntil { model.folder == root.standardizedFileURL && !model.isLoading }
+        await waitUntil { model.photos.count == 2 }
+        let second = model.photos[1].url
+        model.selectPhoto(second)
 
         model.selectFolder(missing)
-        XCTAssertEqual(model.requestedFolder, missing.standardizedFileURL)
+        XCTAssertEqual(model.folder?.path, missing.path, "The folder clicked shows at once")
         await waitUntil { model.errorMessage != nil }
         XCTAssertEqual(model.errorMessage, "This folder is not available.")
         XCTAssertEqual(model.folder, root.standardizedFileURL)
-        XCTAssertEqual(model.requestedFolder, root.standardizedFileURL)
+        await waitUntil { !model.isLoading }
+        XCTAssertEqual(model.photos.count, 2)
+        XCTAssertEqual(model.selectedURL, second)
+    }
+
+    // MARK: Folders on slow drives
+
+    func testSlowFolderShowsAtOnceThenSaysItIsNotRespondingAndAcceptsALateAnswer() async throws {
+        let drive = SlowDrive()
+        defer { drive.answer() }
+        let model = try slowModel(drive)
+        let folder = URL(fileURLWithPath: "/slow/holiday", isDirectory: true)
+        model.selectFolder(folder)
+        XCTAssertEqual(model.folder, folder)
+        XCTAssertTrue(model.isLoading)
+        XCTAssertFalse(model.isNotResponding)
+
+        await waitUntil { model.isNotResponding }
+        XCTAssertTrue(model.isNotResponding)
+
+        drive.answer()
+        await waitUntil { !model.photos.isEmpty }
+        XCTAssertEqual(model.photos.map(\.name), ["slow.jpg"])
+        XCTAssertFalse(model.isNotResponding)
+        XCTAssertFalse(model.isLoading)
+    }
+
+    func testRetryReadsAFolderThatIsNotRespondingAgain() async throws {
+        let drive = SlowDrive()
+        defer { drive.answer() }
+        let model = try slowModel(drive)
+        model.selectFolder(URL(fileURLWithPath: "/slow/holiday", isDirectory: true))
+        await waitUntil { model.isNotResponding }
+
+        drive.answersNewReads = true
+        model.retry()
+        XCTAssertFalse(model.isNotResponding)
+        await waitUntil { !model.photos.isEmpty }
+        XCTAssertEqual(model.photos.count, 1, "The first read is still stuck")
+    }
+
+    func testSlowFolderDoesNotKeepAnotherFromOpening() async throws {
+        let drive = SlowDrive()
+        defer { drive.answer() }
+        let model = try slowModel(drive)
+        model.selectFolder(URL(fileURLWithPath: "/slow/holiday", isDirectory: true))
+        let local = URL(fileURLWithPath: "/fast/pictures", isDirectory: true)
+        model.selectFolder(local)
+        await waitUntil { !model.photos.isEmpty }
+        XCTAssertEqual(model.photos.map(\.name), ["fast.jpg"])
+
+        // The late answer of the folder left behind changes nothing.
+        drive.answer()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(model.folder, local)
+        XCTAssertEqual(model.photos.map(\.name), ["fast.jpg"])
+        XCTAssertFalse(model.isNotResponding)
+    }
+
+    private func slowModel(_ drive: SlowDrive) throws -> BrowserModel {
+        BrowserModel(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)), restoreOnLaunch: false,
+                     timeout: .milliseconds(100), scan: { folder, _, _ in drive.scan(folder) })
     }
 
     func testOpenFoldersSupersedesARequestedFolder() async throws {
@@ -359,7 +404,6 @@ final class BrowserModelTests: XCTestCase {
         model.openFolders([second])
         await waitUntil { model.folder == second.standardizedFileURL }
         XCTAssertEqual(model.folder, second.standardizedFileURL)
-        XCTAssertEqual(model.requestedFolder, second.standardizedFileURL)
     }
 
     func testSelectingFolderWithPhotosDoesNotExpandIt() async throws {
@@ -382,6 +426,35 @@ final class BrowserModelTests: XCTestCase {
             if condition() { return }
             try? await Task.sleep(for: .milliseconds(20))
         }
+    }
+}
+
+/// Folders under /slow answer only once `answer()` is called; others answer at once.
+private final class SlowDrive: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var isAnswering = false
+    private var newReadsAnswer = false
+
+    var answersNewReads: Bool {
+        get { condition.withLock { newReadsAnswer } }
+        set { condition.withLock { newReadsAnswer = newValue } }
+    }
+
+    func answer() {
+        condition.withLock {
+            isAnswering = true
+            condition.broadcast()
+        }
+    }
+
+    func scan(_ folder: URL) -> [Photo] {
+        let isSlow = folder.path.hasPrefix("/slow")
+        condition.withLock {
+            guard isSlow, !newReadsAnswer else { return }
+            while !isAnswering { condition.wait() }
+        }
+        let name = isSlow ? "slow.jpg" : "fast.jpg"
+        return [Photo(url: folder.appendingPathComponent(name), modifiedAt: nil, capturedAt: nil)]
     }
 }
 

@@ -234,7 +234,9 @@ final class FileDragSource: NSObject, NSDraggingSource {
     func begin(_ url: URL, image: NSImage?, allowsMove: Bool, onTrash: ((URL) -> Void)? = nil) {
         guard !isDragging, let event = NSApp.currentEvent, event.type == .leftMouseDragged,
               let view = event.window?.contentView else { return }
-        let icon = image ?? NSWorkspace.shared.icon(forFile: url.path)
+        let icon = image ?? NSWorkspace.shared.icon(
+            // By type: reading the file's own icon would wait for its drive.
+            for: url.hasDirectoryPath ? .folder : UTType(filenameExtension: url.pathExtension) ?? .data)
         let scale = min(1, 96 / max(icon.size.width, icon.size.height, 1))
         let size = CGSize(width: icon.size.width * scale, height: icon.size.height * scale)
         let point = view.convert(event.locationInWindow, from: nil)
@@ -327,12 +329,14 @@ enum FileDropDestination: Equatable, Sendable {
 }
 
 /// What the drag over a folder would do, read from the drag pasteboard once per drag, folder and
-/// modifier keys, because the volume check reads the disk and AppKit asks on every mouse move.
+/// modifier keys, because the volume check reads the disk and AppKit asks on every mouse move. The
+/// disk is read in the background; until it answers, the folder refuses the drop, and AppKit's next
+/// question, a moment later, gets the answer.
 @MainActor
 private final class DropPlanCache {
     static let shared = DropPlanCache()
     private var key: (changeCount: Int, destination: FileDropDestination, mode: TransferMode)?
-    private var operation: DropOperation = .copy
+    private var operation: DropOperation = .forbidden
     /// The drag last dropped. SwiftUI can still report it over a target after the drop, which must
     /// not light the target up again.
     private var droppedChangeCount: Int?
@@ -348,8 +352,21 @@ private final class DropPlanCache {
             return operation
         }
         key = (pasteboard.changeCount, destination, mode)
-        operation = destination.operation(for: PhotoFileTransfer.fileURLs(on: pasteboard), mode: mode,
-                                          fromSidebar: FileDragSource.shared.isDraggingFolderRow)
+        operation = .forbidden
+        let changeCount = pasteboard.changeCount
+        let urls = PhotoFileTransfer.fileURLs(on: pasteboard)
+        let fromSidebar = FileDragSource.shared.isDraggingFolderRow
+        guard let source = urls.first else { return operation }
+        // The check reads both sides, so it waits in the line of the folder dropped on.
+        let volume = if case .folder(let folder) = destination { folder } else { source }
+        Task {
+            let planned = await VolumeIO.run(.open, on: volume) {
+                destination.operation(for: urls, mode: mode, fromSidebar: fromSidebar)
+            }
+            if let key, key.changeCount == changeCount, key.destination == destination, key.mode == mode {
+                operation = planned
+            }
+        }
         return operation
     }
 }

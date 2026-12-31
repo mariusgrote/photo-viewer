@@ -12,24 +12,24 @@ final class FolderWatcher {
     func watch(_ url: URL, onChange: @escaping () -> Void) {
         stop()
         let revision = revision
-        Task.detached(priority: .utility) {
-            let descriptor = open(url.path, O_EVTONLY)
-            await MainActor.run {
-                guard self.revision == revision else {
-                    if descriptor >= 0 { close(descriptor) }
-                    return
-                }
-                guard descriptor >= 0 else { return }
-                self.descriptor = descriptor
-                let source = DispatchSource.makeFileSystemObjectSource(
-                    fileDescriptor: descriptor, eventMask: [.write, .delete, .rename], queue: .main
-                )
-                source.setEventHandler(handler: onChange)
-                source.setCancelHandler { close(descriptor) }
-                self.source = source
-                source.resume()
-            }
+        Task {
+            let descriptor = await VolumeIO.run(.check, on: url) { open(url.path, O_EVTONLY) }
+            guard descriptor >= 0 else { return }
+            guard self.revision == revision else { return Self.close(descriptor) }
+            self.descriptor = descriptor
+            let source = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: descriptor, eventMask: [.write, .delete, .rename], queue: .main
+            )
+            source.setEventHandler(handler: onChange)
+            source.setCancelHandler { Self.close(descriptor) }
+            self.source = source
+            source.resume()
         }
+    }
+
+    /// Closing can wait for the drive too, so it isn't done on the main thread.
+    nonisolated private static func close(_ descriptor: Int32) {
+        DispatchQueue.global(qos: .utility).async { _ = Darwin.close(descriptor) }
     }
 
     func stop() {
@@ -82,6 +82,9 @@ final class BrowserModel: ObservableObject {
     @Published var gridColumns = 4
     @Published var imageRevision = 0
     @Published var isLoading = false
+    /// Whether the open folder has shown nothing for so long that its drive seems not to answer.
+    /// A late answer still shows its photos.
+    @Published private(set) var isNotResponding = false
     @Published var errorMessage: String?
     /// Photos waiting for the user to agree to delete them immediately, because their volume has
     /// no Trash.
@@ -109,24 +112,38 @@ final class BrowserModel: ObservableObject {
     private var pendingSelectionName: String?
     private var folderSelectionRevision = 0
     private var folderToExpandIfEmpty: URL?
-    /// The folder `selectFolder` is checking before it opens, if any.
-    private var pendingFolder: URL?
-    /// A folder the user expanded or collapsed while it was being opened. Its auto-expansion is
-    /// skipped so it doesn't undo their choice.
-    private var folderExpandedByUser: URL?
     /// Whether the open folder's last scan failed, so selecting it again retries.
     private var scanFailed = false
     private var wrapRevision = 0
     var onPinnedFoldersChanged: (([URL]) -> Void)?
 
-    /// The folder last asked for: the one being opened, else the open folder. Opening checks the
-    /// disk first, so this leads `folder` while the user steps through folders, and falls back to
-    /// it when opening fails or another request, such as Open Folder, supersedes it.
-    var requestedFolder: URL? { pendingFolder ?? folder }
+    /// What the browser showed before the folder being opened, to go back to if that is gone.
+    private struct Position {
+        var folder: URL?
+        var photos: [Photo]
+        var selectedURL: URL?
+        var isSingleView: Bool
+    }
+
+    /// Set from when a folder is asked for until its first scan answers.
+    private struct Opening {
+        let previous: Position
+        /// Whether it reopens the last position at launch.
+        let restoring: Bool
+    }
+
+    private var opening: Opening?
+    /// Whether the folder from the last launch is still being reopened, so a folder opened from
+    /// Finder meanwhile replaces it.
+    var isRestoringPosition: Bool { opening?.restoring == true }
+    /// Lists the photos in a folder. Runs off the main thread.
+    typealias Scanner = @Sendable (URL, PhotoSort, CaptureDateCache) throws -> [Photo]
+    private let scan: Scanner
+    private let timeout: Duration
+    private var scanTask: Task<Void, Never>?
 
     /// Expands or collapses a folder in the tree at the user's request.
     func toggleExpansion(of node: FolderNode) {
-        folderExpandedByUser = node.url
         if folderToExpandIfEmpty == node.url { folderToExpandIfEmpty = nil }
         node.toggleExpansion()
     }
@@ -139,13 +156,19 @@ final class BrowserModel: ObservableObject {
     var selectedDisplayDate: Date? { selectedCaptureDate ?? selectedPhoto?.modifiedAt }
 
     init(defaults: UserDefaults = .standard, restoreOnLaunch: Bool = true,
-         imagePipeline: ImagePipeline? = nil, captureDates: CaptureDateCache = .shared) {
+         imagePipeline: ImagePipeline? = nil, captureDates: CaptureDateCache = .shared,
+         timeout: Duration = VolumeIO.timeout,
+         scan: @escaping Scanner = { try PhotoCatalog.scan($0, sort: $1, captureDates: $2) }) {
         self.defaults = defaults
+        self.timeout = timeout
+        self.scan = scan
         self.imagePipeline = imagePipeline ?? .shared
         self.captureDates = captureDates
         restoreLastPosition = defaults.bool(forKey: "restoreLastPosition")
         sortOrder = PhotoSort(rawValue: defaults.string(forKey: "sortOrder") ?? "") ?? .filename
-        roots = (defaults.stringArray(forKey: "favoriteFolders") ?? []).map { FolderNode(URL(fileURLWithPath: $0)) }
+        roots = (defaults.stringArray(forKey: "favoriteFolders") ?? []).map {
+            FolderNode(URL(fileURLWithPath: $0, isDirectory: true))
+        }
         folderTree.observe(roots)
         fileChangeObserver = NotificationCenter.default.publisher(for: .imageFileDidChange, object: self.imagePipeline)
             .sink { [weak self] notification in
@@ -153,7 +176,7 @@ final class BrowserModel: ObservableObject {
                 MainActor.assumeIsolated { self?.filesDidChange(changes) }
             }
         if restoreOnLaunch && restoreLastPosition, let path = defaults.string(forKey: "lastFolder") {
-            let url = URL(fileURLWithPath: path)
+            let url = URL(fileURLWithPath: path, isDirectory: true)
             selectFolder(url, restoring: true)
         }
     }
@@ -174,24 +197,21 @@ final class BrowserModel: ObservableObject {
 
     func openFolders(_ urls: [URL]) {
         folderSelectionRevision += 1
-        pendingFolder = nil
         let revision = folderSelectionRevision
-        Task.detached(priority: .userInitiated) {
-            let folders = urls.map(\.standardizedFileURL).filter { FolderNode.isDirectory($0) }
-            await MainActor.run {
-                guard self.folderSelectionRevision == revision else { return }
-                guard let first = folders.first else {
-                    self.errorMessage = "No available folder was provided."
-                    return
-                }
-                folders.forEach(self.pin)
-                self.activateFolder(first, restoring: false)
+        Task {
+            let folders = await FolderNode.folders(among: urls)
+            guard folderSelectionRevision == revision else { return }
+            guard let first = folders.first else {
+                errorMessage = "No available folder was provided."
+                return
             }
+            folders.forEach(pin)
+            activateFolder(first, restoring: false)
         }
     }
 
     func pin(_ url: URL) {
-        let normalized = url.standardizedFileURL
+        let normalized = url.normalizedFolderURL
         guard !roots.contains(where: { $0.url == normalized }) else { return }
         roots.append(FolderNode(normalized))
         saveRoots()
@@ -199,10 +219,10 @@ final class BrowserModel: ObservableObject {
 
     /// The loaded sidebar node for `url`, if the tree has reached it.
     func folderNode(_ url: URL) -> FolderNode? {
-        let target = url.standardizedFileURL
+        let target = url.normalizedFolderURL
         var pending = roots
         while let node = pending.popLast() {
-            if node.url.standardizedFileURL == target { return node }
+            if node.url.normalizedFolderURL == target { return node }
             pending.append(contentsOf: node.children)
         }
         return nil
@@ -216,13 +236,13 @@ final class BrowserModel: ObservableObject {
     /// first photo added is selected.
     func transferPhotos(_ urls: [URL], to folder: URL, mode: TransferMode) {
         Task {
-            let outcome = await Task.detached(priority: .userInitiated) {
+            let outcome = await VolumeIO.run(.change, on: folder) {
                 PhotoFileTransfer.transfer(urls, into: folder, mode: mode)
-            }.value
+            }
             if let message = Self.message(for: outcome, sources: urls) { errorMessage = message }
             let moved = outcome.done.allSatisfy { if case .move = $0 { true } else { false } }
             registerUndo(outcome.undo, actionName: moved ? "Move" : "Copy")
-            if let first = outcome.done.first?.result, folder.standardizedFileURL == self.folder {
+            if let first = outcome.done.first?.result, folder.normalizedFolderURL == self.folder?.normalizedFolderURL {
                 refresh(selecting: first.lastPathComponent)
             }
         }
@@ -261,10 +281,9 @@ final class BrowserModel: ObservableObject {
     /// Moves photos to the Trash, as dragging them to the Dock's Trash does, so ⌘Z puts them back,
     /// as in Finder. Photos on a volume without a Trash are deleted immediately if the user agrees.
     func trashPhotos(_ urls: [URL]) {
+        guard let first = urls.first else { return }
         Task {
-            let outcome = await Task.detached(priority: .userInitiated) {
-                PhotoFileTransfer.trash(urls)
-            }.value
+            let outcome = await VolumeIO.run(.change, on: first) { PhotoFileTransfer.trash(urls) }
             registerUndo(outcome.undo, actionName: "Move to Trash")
             let failure = outcome.failures.isEmpty ? nil
                 : "Some photos were not moved to the Trash.\n" + outcome.failures.joined(separator: "\n")
@@ -281,14 +300,12 @@ final class BrowserModel: ObservableObject {
     func resolvePendingDeletion(delete: Bool) {
         guard let pending = pendingDeletion else { return }
         pendingDeletion = nil
-        guard delete else {
+        guard delete, let first = pending.urls.first else {
             if let failure = pending.failureMessage { errorMessage = failure }
             return
         }
         Task {
-            let failures = await Task.detached(priority: .userInitiated) {
-                PhotoFileTransfer.delete(pending.urls)
-            }.value
+            let failures = await VolumeIO.run(.change, on: first) { PhotoFileTransfer.delete(pending.urls) }
             let messages = [pending.failureMessage,
                             failures.isEmpty ? nil : "Some photos were not deleted.\n" + failures.joined(separator: "\n")]
             let message = messages.compactMap { $0 }.joined(separator: "\n\n")
@@ -299,9 +316,7 @@ final class BrowserModel: ObservableObject {
     /// Pins the folders among `urls`, as dropping them on the sidebar does.
     func pinFolders(_ urls: [URL]) {
         Task {
-            let folders = await Task.detached(priority: .userInitiated) {
-                urls.map(\.standardizedFileURL).filter { FolderNode.isDirectory($0) }
-            }.value
+            let folders = await FolderNode.folders(among: urls)
             if folders.isEmpty {
                 errorMessage = "Only folders can be pinned."
             }
@@ -310,7 +325,7 @@ final class BrowserModel: ObservableObject {
     }
 
     func unpin(_ url: URL) {
-        let normalized = url.standardizedFileURL
+        let normalized = url.normalizedFolderURL
         roots.removeAll { $0.url == normalized }
         saveRoots()
     }
@@ -325,70 +340,84 @@ final class BrowserModel: ObservableObject {
         roots = urls.map { existing[$0] ?? FolderNode($0) }
     }
 
+    /// Opens a folder at once, showing that it is loading, and reads it in the background. If it
+    /// turns out to be gone, says so and goes back to the folder shown before.
     func selectFolder(_ url: URL, restoring: Bool = false) {
-        let normalized = url.standardizedFileURL
+        let normalized = url.normalizedFolderURL
         folderSelectionRevision += 1
-        let revision = folderSelectionRevision
-        pendingFolder = normalized == folder ? nil : normalized
         // The open folder stays as it is: rescanning would empty and refill the grid. Refresh
         // Folder rescans on request. Bumping the revision above still drops a pending selection.
         // Selecting it again still says when it has gone, and retries a scan that failed.
-        if normalized == folder, !restoring {
-            isSingleView = false
-            let retry = scanFailed
-            Task.detached(priority: .userInitiated) {
-                let available = FolderNode.isDirectory(normalized)
-                await MainActor.run {
-                    guard self.folderSelectionRevision == revision, self.folder == normalized else { return }
-                    if !available { self.errorMessage = "This folder is not available." }
-                    else if retry { self.refresh() }
-                }
-            }
+        guard normalized == folder, !restoring else {
+            activateFolder(normalized, restoring: restoring)
             return
         }
-        folderExpandedByUser = nil
-        Task.detached(priority: .userInitiated) {
-            let available = FolderNode.isDirectory(normalized)
-            await MainActor.run {
-                guard self.folderSelectionRevision == revision else { return }
-                self.pendingFolder = nil
-                if available { self.activateFolder(normalized, restoring: restoring) }
-                else if !restoring { self.errorMessage = "This folder is not available." }
-            }
+        isSingleView = false
+        if isNotResponding { return retry() }
+        // Its first scan is about to tell.
+        guard opening == nil else { return }
+        let revision = folderSelectionRevision
+        let retry = scanFailed
+        Task {
+            let available = await VolumeIO.run(.open, on: normalized) { FolderNode.isDirectory(normalized) }
+            guard folderSelectionRevision == revision, folder == normalized else { return }
+            if !available { errorMessage = "This folder is not available." }
+            else if retry { refresh() }
         }
     }
 
     private func activateFolder(_ normalized: URL, restoring: Bool) {
+        // A folder that never finished opening is not worth going back to.
+        let previous = opening?.previous
+            ?? Position(folder: folder, photos: photos, selectedURL: selectedURL, isSingleView: isSingleView)
+        opening = Opening(previous: previous, restoring: restoring)
         // A failed scan belongs to the folder it scanned, so selecting the new one again while it
         // scans doesn't restart its scan.
         scanFailed = false
-        folderToExpandIfEmpty = restoring || folderExpandedByUser == normalized ? nil : normalized
-        folder = normalized
-        defaults.set(normalized.path, forKey: "lastFolder")
+        folderToExpandIfEmpty = restoring ? nil : normalized
+        show(Position(folder: normalized, photos: [], selectedURL: nil,
+                      isSingleView: restoring && isSingleView))
+        refresh()
+    }
+
+    private func show(_ position: Position) {
+        folder = position.folder
+        if let folder { defaults.set(folder.path, forKey: "lastFolder") }
         errorMessage = nil
         zoomToActualSize = false
         zoomScale = 1
-        photos = []
-        selectedURL = nil
+        photos = position.photos
+        selectedURL = position.selectedURL
         selectedCaptureDate = nil
         pendingSelectionName = nil
-        if !restoring { isSingleView = false }
-        watcher.watch(normalized) { [weak self] in
-            self?.scheduleRefresh()
+        isSingleView = position.isSingleView
+        if let folder {
+            watcher.watch(folder) { [weak self] in self?.scheduleRefresh() }
+        } else {
+            watcher.stop()
         }
-        refresh(restoring: restoring)
+    }
+
+    /// Goes back to what was shown before a folder that turned out to be gone.
+    private func abandonOpening(_ opening: Opening) {
+        folderToExpandIfEmpty = nil
+        show(opening.previous)
+        if !opening.restoring { errorMessage = "This folder is not available." }
+        // Its files may have changed while it wasn't watched.
+        if folder != nil { refresh() }
     }
 
     /// Another browser or a rotation changed files. Rescan if this browser shows an older version.
     private func filesDidChange(_ changes: [ImageFileChange]) {
         guard let folder else { return }
-        // `standardizedFileURL` reads the disk, so standardize each parent folder once, and match
-        // files by name within this folder rather than standardizing every photo.
+        // Normalize each parent folder once, and match files by name within this folder rather than
+        // normalizing every photo.
+        let folderURL = folder.normalizedFolderURL
         var parents: [URL: Bool] = [:]
         var shown: [String: FileSignature]?
         for change in changes {
             let parent = change.url.deletingLastPathComponent()
-            let inFolder = parents[parent] ?? (parent.standardizedFileURL == folder)
+            let inFolder = parents[parent] ?? (parent.normalizedFolderURL == folderURL)
             parents[parent] = inFolder
             guard inFolder else { continue }
             if shown == nil {
@@ -416,56 +445,89 @@ final class BrowserModel: ObservableObject {
     /// Rescans the folder. `selecting` is the file name of a photo to select once the scan finds
     /// it, such as one just copied in. A name, because the scan may spell the folder differently,
     /// such as through /private. A later rescan that supersedes this one selects it instead.
-    func refresh(restoring: Bool = false, selecting: String? = nil) {
+    func refresh(selecting: String? = nil) {
         guard let folder else { return }
         scanRevision += 1
         let revision = scanRevision
         if let selecting { pendingSelectionName = selecting }
-        let sort = sortOrder
-        let previous = selectedURL
-        let captureDates = captureDates
         isLoading = true
+        isNotResponding = false
+        scanTask?.cancel()
+        startScan(of: folder, revision: revision)
+    }
+
+    /// Reads a folder that is not responding again. The read under way keeps going, and whichever
+    /// answers first is shown.
+    func retry() {
+        guard isNotResponding, let folder else { return }
+        isNotResponding = false
+        startScan(of: folder, revision: scanRevision)
+    }
+
+    private func startScan(of folder: URL, revision: Int) {
+        let sort = sortOrder
+        let captureDates = captureDates
+        let scan = scan
+        scanTask = Task {
+            // A scan replaced by another before its turn is skipped, so clicking through folders on
+            // a slow drive doesn't queue them all.
+            let answer = await VolumeIO.runUnlessCancelled(.open, on: folder) {
+                let result = Result { try scan(folder, sort, captureDates) }
+                let available = (try? result.get()) != nil || FolderNode.isDirectory(folder)
+                return (result: result, available: available)
+            }
+            guard let answer, scanRevision == revision, isLoading, self.folder == folder else { return }
+            finishScan(answer.result, available: answer.available, of: folder)
+        }
+        let timeout = timeout
         Task {
-            let result = await PhotoFileIO.run {
-                Result { try PhotoCatalog.scan(folder, sort: sort, captureDates: captureDates) }
-            }
-            guard self.scanRevision == revision, self.folder == folder else { return }
-            self.isLoading = false
-            switch result {
-            case .success(let photos):
-                self.scanFailed = false
-                if self.folderToExpandIfEmpty == folder {
-                    self.folderToExpandIfEmpty = nil
-                    if photos.isEmpty { self.roots.forEach { $0.expandFolder(folder) } }
-                }
-                let earlier = self.photos
-                self.photos = photos
-                self.invalidateChangedImages(from: earlier, to: photos)
-                let copied = self.pendingSelectionName.flatMap { name in
-                    photos.first { $0.url.lastPathComponent == name }
-                }
-                self.pendingSelectionName = nil
-                if restoring, let path = self.defaults.string(forKey: "lastPhoto") {
-                    self.selectedURL = photos.first { $0.url.path == path }?.url ?? photos.first?.url
-                    self.isSingleView = self.defaults.bool(forKey: "lastSingleView") && !photos.isEmpty
-                } else {
-                    self.selectedURL = copied?.url
-                        ?? previous.flatMap { self.photoIndex[$0] }.map { photos[$0].url } ?? photos.first?.url
-                }
-                if photos.isEmpty { self.isSingleView = false }
-                if self.selectedURL != previous { self.resetZoom() }
-                if copied != nil, !self.isSingleView {
-                    self.gridSelection.scrollRequest += 1
-                }
-                self.loadSelectedCaptureDate()
-                self.savePosition()
-            case .failure(let error):
-                self.scanFailed = true
+            try? await Task.sleep(for: timeout)
+            if scanRevision == revision, isLoading, photos.isEmpty { isNotResponding = true }
+        }
+    }
+
+    private func finishScan(_ result: Result<[Photo], Error>, available: Bool, of folder: URL) {
+        isLoading = false
+        isNotResponding = false
+        let opening = opening
+        self.opening = nil
+        if let opening, !available { return abandonOpening(opening) }
+        let restoring = opening?.restoring == true
+        let previous = selectedURL
+        switch result {
+        case .success(let photos):
+            self.scanFailed = false
+            if self.folderToExpandIfEmpty == folder {
                 self.folderToExpandIfEmpty = nil
-                self.errorMessage = error.localizedDescription
-                self.photos = []
-                self.selectedURL = nil
+                if photos.isEmpty { self.roots.forEach { $0.expandFolder(folder) } }
             }
+            let earlier = self.photos
+            self.photos = photos
+            self.invalidateChangedImages(from: earlier, to: photos)
+            let copied = self.pendingSelectionName.flatMap { name in
+                photos.first { $0.url.lastPathComponent == name }
+            }
+            self.pendingSelectionName = nil
+            if restoring, let path = self.defaults.string(forKey: "lastPhoto") {
+                self.selectedURL = photos.first { $0.url.path == path }?.url ?? photos.first?.url
+                self.isSingleView = self.defaults.bool(forKey: "lastSingleView") && !photos.isEmpty
+            } else {
+                self.selectedURL = copied?.url
+                    ?? previous.flatMap { self.photoIndex[$0] }.map { photos[$0].url } ?? photos.first?.url
+            }
+            if photos.isEmpty { self.isSingleView = false }
+            if self.selectedURL != previous { self.resetZoom() }
+            if copied != nil, !self.isSingleView {
+                self.gridSelection.scrollRequest += 1
+            }
+            self.loadSelectedCaptureDate()
+            self.savePosition()
+        case .failure(let error):
+            self.scanFailed = true
+            self.folderToExpandIfEmpty = nil
+            self.errorMessage = error.localizedDescription
+            self.photos = []
+            self.selectedURL = nil
         }
     }
 
@@ -603,7 +665,9 @@ final class BrowserModel: ObservableObject {
         guard let photo = selectedPhoto, selectedCaptureDate == nil else { return }
         let captureDates = captureDates
         Task {
-            let date = await PhotoFileIO.run { captureDates.date(at: photo.url, signature: photo.signature) }
+            let date = await VolumeIO.run(.metadata, on: photo.url) {
+                captureDates.date(at: photo.url, signature: photo.signature)
+            }
             if self.selectedURL == photo.url { self.selectedCaptureDate = date }
         }
     }

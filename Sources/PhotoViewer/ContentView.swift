@@ -155,6 +155,15 @@ struct ContentView: View {
             ContentUnavailableView("Choose a folder", systemImage: "photo.on.rectangle.angled", description:
                 Text("Select a pinned folder or open one with ⌘O."))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if model.isNotResponding && model.photos.isEmpty {
+            ContentUnavailableView {
+                Label("The folder is not responding", systemImage: "externaldrive.badge.exclamationmark")
+            } description: {
+                Text("Its drive or network may be slow or disconnected. Photos appear here if it answers.")
+            } actions: {
+                Button("Retry") { model.retry() }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if model.isLoading && model.photos.isEmpty {
             ProgressView("Loading photos…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

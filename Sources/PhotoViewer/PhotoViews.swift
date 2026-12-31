@@ -301,7 +301,7 @@ struct PhotoDetailsView: View {
         .task(id: "\(photo.url.path)|\(photo.signature.cacheIdentity)") {
             details = nil
             let url = photo.url
-            details = await PhotoFileIO.run { PhotoDetails.read(url) }
+            details = await VolumeIO.run(.metadata, on: url) { PhotoDetails.read(url) }
         }
     }
 

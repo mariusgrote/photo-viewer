@@ -3,7 +3,7 @@ import AppKit
 import ImageIO
 import UniformTypeIdentifiers
 
-/// Limits concurrent decodes. Higher-priority requests run first, so a prefetch never delays the
+/// Limits concurrent decodes from one drive. Higher-priority requests run first, so a prefetch never delays the
 /// photo on screen. Among `.userInitiated` requests the newest runs first: after a fast scroll,
 /// the photos on screen were requested last, and earlier requests are usually for cells already
 /// gone. Lower priorities are prefetches, requested most important first, and run in that order.
@@ -106,7 +106,8 @@ final class ImagePipeline {
     nonisolated static let defaultDecodeLimit = min(6, max(4, ProcessInfo.processInfo.activeProcessorCount - 2))
 
     static let shared = ImagePipeline()
-    private let limiter: DecodeLimiter
+    /// One per drive, so photos on a drive that doesn't answer don't take the slots of others.
+    private var limiters: [VolumeID: DecodeLimiter] = [:]
     private let cache = NSCache<NSString, NSImage>()
     private let decoder: @Sendable (URL, DecodeSize) -> CGImage?
     private var inFlight: [String: PendingDecode] = [:]
@@ -133,7 +134,6 @@ final class ImagePipeline {
     init(costLimit: Int = 384 * 1024 * 1024, decodeLimit: Int = ImagePipeline.defaultDecodeLimit,
          decoder: @escaping @Sendable (URL, DecodeSize) -> CGImage? = { ImagePipeline.decode($0, size: $1) }) {
         cache.totalCostLimit = costLimit
-        limiter = DecodeLimiter(limit: decodeLimit)
         self.decodeLimit = decodeLimit
         self.decoder = decoder
         displayColorSpace = NSScreen.main?.colorSpace?.cgColorSpace
@@ -281,11 +281,13 @@ final class ImagePipeline {
         } else {
             nextDecodeID += 1
             let decoder = decoder
-            let limiter = limiter
+            let limiter = limiter(for: url)
             let colorSpace = size.isOriginal || size.longerSide >= Self.photoViewPixelSize ? displayColorSpace : nil
             pending = PendingDecode(id: nextDecodeID, path: url.path, task: Task.detached(priority: priority) {
                 await limiter.acquire(priority: priority)
-                let image = Task.isCancelled ? nil : decoder(url, size).map { Self.converted($0, to: colorSpace) }
+                let image = Task.isCancelled ? nil : await Self.onDecodeThread(priority) {
+                    decoder(url, size).map { Self.converted($0, to: colorSpace) }
+                }
                 await limiter.release()
                 return image
             })
@@ -315,6 +317,24 @@ final class ImagePipeline {
             cachedKeys[url.path, default: []].insert(key)
         }
         return image
+    }
+
+    private func limiter(for url: URL) -> DecodeLimiter {
+        let volume = VolumeID(url)
+        if let limiter = limiters[volume] { return limiter }
+        let limiter = DecodeLimiter(limit: decodeLimit)
+        limiters[volume] = limiter
+        return limiter
+    }
+
+    /// Runs a decode on a GCD thread: reading the photo can block for as long as its drive takes,
+    /// and Swift concurrency has only as many threads as the Mac has cores.
+    nonisolated private static func onDecodeThread(_ priority: TaskPriority,
+                                                   _ work: @escaping @Sendable () -> CGImage?) async -> CGImage? {
+        let qos: DispatchQoS.QoSClass = priority >= .userInitiated ? .userInitiated : priority >= .medium ? .default : .utility
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: qos).async { continuation.resume(returning: work()) }
+        }
     }
 
     private func abandon(_ pending: PendingDecode) {

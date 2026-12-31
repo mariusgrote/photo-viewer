@@ -38,7 +38,7 @@ final class PhotoRotationController: ObservableObject {
         }
         if support?.url != url { support = nil }
         let checkSupport = checkSupport
-        let status = await Task.detached(priority: .utility) { checkSupport(url) }.value
+        let status = await VolumeIO.run(.check, on: url) { checkSupport(url) }
         if revision == supportRevision { support = (url, status) }
     }
 
@@ -48,15 +48,15 @@ final class PhotoRotationController: ObservableObject {
         guard !isRotating else { return }
         rotatingURL = url
         let rotate = rotate
-        let (result, signature) = await Task.detached(priority: .userInitiated) {
+        let (result, signature) = await VolumeIO.run(.change, on: url) {
             (Result { try rotate(url, direction) }, FileSignature.read(url))
-        }.value
+        }
         rotatingURL = nil
         model.imagePipeline.invalidate(url, keeping: signature)
         switch result {
         case .success:
             model.imageRevision += 1
-            if model.folder?.standardizedFileURL == url.deletingLastPathComponent().standardizedFileURL {
+            if model.folder?.normalizedFolderURL == url.deletingLastPathComponent().normalizedFolderURL {
                 model.refresh()
             }
         case .failure(let error):

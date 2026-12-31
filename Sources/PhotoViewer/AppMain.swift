@@ -7,7 +7,8 @@ private final class BrowserSession {
     let window: NSWindow
     let model: BrowserModel
     let rotation = PhotoRotationController()
-    var requestedFolder: URL?
+    /// Whether folders opened from Finder are being checked before they open in this window.
+    var isAwaitingFolder = false
     var titleSubscription: AnyCancellable?
 
     init(window: NSWindow, model: BrowserModel) {
@@ -98,7 +99,6 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
         if let host { host.addTabbedWindow(window, ordered: .above) }
         window.makeKeyAndOrderFront(nil)
         if let folder {
-            session.requestedFolder = folder
             model.selectFolder(folder)
         }
         return session
@@ -114,17 +114,25 @@ final class AppMain: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuIt
             pendingOpenURLs.append(contentsOf: urls)
             return
         }
-        let folders = urls.map(\.standardizedFileURL).filter { FolderNode.isDirectory($0) }
-        guard let first = folders.first else {
-            activeSession?.model.errorMessage = "No available folder was provided."
-            return
+        // An empty window, or one still reopening its last folder, takes the first folder.
+        let reused = activeSession.flatMap {
+            ($0.model.folder == nil || $0.model.isRestoringPosition) && !$0.isAwaitingFolder ? $0 : nil
         }
-        let target = activeSession?.model.folder == nil && activeSession?.requestedFolder == nil
-            ? activeSession! : createWindow(tabOf: activeSession?.window)
-        folders.forEach(target.model.pin)
-        target.requestedFolder = first
-        target.model.selectFolder(first)
-        for folder in folders.dropFirst() { _ = createWindow(opening: folder, tabOf: target.window) }
+        reused?.isAwaitingFolder = true
+        Task {
+            let folders = await FolderNode.folders(among: urls)
+            reused?.isAwaitingFolder = false
+            guard let first = folders.first else {
+                (reused ?? activeSession)?.model.errorMessage = "No available folder was provided."
+                return
+            }
+            // The window may have closed while the folders were checked.
+            let target = reused.flatMap { sessions[ObjectIdentifier($0.window)] }
+                ?? createWindow(tabOf: activeSession?.window)
+            folders.forEach(target.model.pin)
+            target.model.selectFolder(first)
+            for folder in folders.dropFirst() { _ = createWindow(opening: folder, tabOf: target.window) }
+        }
     }
 
     func windowWillClose(_ notification: Notification) {

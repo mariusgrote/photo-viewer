@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 extension RotationDirection {
     /// Finder and Preview rotate left by default and right while Option is held.
@@ -124,6 +125,7 @@ struct FolderContextMenu: View {
 }
 
 /// Names the app that opens a file type, cached per extension because menus are built for every cell.
+/// Asks by type rather than by file, which would read the file's drive on the main thread.
 @MainActor
 enum DefaultApp {
     private static var names: [String: String?] = [:]
@@ -131,7 +133,7 @@ enum DefaultApp {
     static func openTitle(for url: URL) -> String {
         let key = url.pathExtension.lowercased()
         let name = names[key] ?? {
-            let name = NSWorkspace.shared.urlForApplication(toOpen: url).map {
+            let name = UTType(filenameExtension: key).flatMap(NSWorkspace.shared.urlForApplication(toOpen:)).map {
                 FileManager.default.displayName(atPath: $0.path)
                     .replacingOccurrences(of: ".app", with: "", options: [.anchored, .backwards])
             }

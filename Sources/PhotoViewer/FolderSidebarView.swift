@@ -76,7 +76,7 @@ struct FolderSidebarView: View {
     /// tree at the filtered list's offset.
     private func setQuery(_ new: String) {
         if isFiltering, new.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           let current = model.requestedFolder {
+           let current = model.folder {
             let full = FolderTreeFilter.lines(roots: model.roots, query: "")
             if let id = full.first(where: { $0.node.url == current })?.node.objectID {
                 positions.scrollAnchor = positions.anchor(for: id) ?? .center
@@ -95,9 +95,9 @@ struct FolderSidebarView: View {
                       proxy: ScrollViewProxy) -> KeyPress.Result {
         guard isFiltering else { return .ignored }
         let matches = lines.filter(\.isMatch).map(\.node)
-        guard let url = FolderTreeFilter.step(matches.map(\.url), from: model.requestedFolder, by: offset),
+        guard let url = FolderTreeFilter.step(matches.map(\.url), from: model.folder, by: offset),
               let node = matches.first(where: { $0.url == url }) else { return .handled }
-        if url != model.requestedFolder { browse(node) }
+        if url != model.folder { browse(node) }
         proxy.scrollTo(node.objectID)
         return .handled
     }
@@ -205,7 +205,7 @@ struct FolderSidebarView: View {
                 .onSubmit {
                     let matches = lines.filter(\.isMatch).map(\.node)
                     guard isFiltering,
-                          let url = FolderTreeFilter.chosen(matches.map(\.url), current: model.requestedFolder),
+                          let url = FolderTreeFilter.chosen(matches.map(\.url), current: model.folder),
                           let node = matches.first(where: { $0.url == url }) else { return }
                     choose(node)
                 }

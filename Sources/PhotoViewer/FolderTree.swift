@@ -29,8 +29,18 @@ final class SubfolderProbeScheduler {
     typealias Probe = @Sendable (URL) -> SubfolderProbeResult
     typealias Completion = @MainActor (SubfolderProbeResult) -> Void
 
-    static let shared = SubfolderProbeScheduler()
-    static let notRespondingMessage = "The folder is not responding."
+    static let notRespondingMessage = VolumeIO.notRespondingMessage
+    private static var schedulers: [VolumeID: SubfolderProbeScheduler] = [:]
+
+    /// The scheduler for the drive `url` is on. Each drive has its own threads, so one that doesn't
+    /// answer leaves the others' checks alone.
+    static func shared(for url: URL) -> SubfolderProbeScheduler {
+        let volume = VolumeID(url)
+        if let scheduler = schedulers[volume] { return scheduler }
+        let scheduler = SubfolderProbeScheduler()
+        schedulers[volume] = scheduler
+        return scheduler
+    }
 
     private struct Waiter {
         let owner: ObjectIdentifier
@@ -51,7 +61,7 @@ final class SubfolderProbeScheduler {
     var threadCount: Int { executing.count }
     var queuedCount: Int { queue.count }
 
-    init(maxActive: Int = 3, maxThreads: Int = 6, timeout: Duration = .seconds(8),
+    init(maxActive: Int = 3, maxThreads: Int = 6, timeout: Duration = VolumeIO.timeout,
          probe: Probe? = nil) {
         self.maxActive = maxActive
         self.maxThreads = max(maxThreads, maxActive)
@@ -163,8 +173,16 @@ final class SubfolderProbeScheduler {
 
 @MainActor
 final class FolderNode: ObservableObject, Identifiable {
+    /// Lists a folder's immediate subfolders. Runs off the main thread.
+    typealias Lister = @Sendable (URL) throws -> [URL]
+
     let url: URL
-    let scheduler: SubfolderProbeScheduler
+    private(set) lazy var scheduler = customScheduler ?? .shared(for: url)
+    /// A scheduler given for tests, passed on to subfolders. Otherwise each folder uses its drive's,
+    /// since a subfolder can be on another drive.
+    private let customScheduler: SubfolderProbeScheduler?
+    private let list: Lister
+    private let timeout: Duration
     @Published var children: [FolderNode] = [] {
         didSet {
             children.forEach { $0.parent = self }
@@ -184,12 +202,18 @@ final class FolderNode: ObservableObject, Identifiable {
     private weak var parent: FolderNode?
     private var needsReload = false
     private var loadRevision = 0
+    /// The newest listing whose result is shown. A listing that timed out can still deliver a late
+    /// result, unless a newer one already has.
+    private var appliedRevision = 0
     private var probeGeneration = 0
     private var isCheckingAvailability = false
 
-    init(_ url: URL, scheduler: SubfolderProbeScheduler? = nil) {
+    init(_ url: URL, scheduler: SubfolderProbeScheduler? = nil, timeout: Duration = VolumeIO.timeout,
+         list: @escaping Lister = { try FolderNode.subfolders(of: $0) }) {
         self.url = url
-        self.scheduler = scheduler ?? .shared
+        customScheduler = scheduler
+        self.timeout = timeout
+        self.list = list
     }
     nonisolated var id: URL { url }
     var name: String { url.lastPathComponent }
@@ -266,13 +290,11 @@ final class FolderNode: ObservableObject, Identifiable {
         if !isCheckingAvailability {
             isCheckingAvailability = true
             let url = url
-            Self.readQueue.async {
-                let available = Self.isDirectory(url)
-                Task { @MainActor in
-                    self.isCheckingAvailability = false
-                    self.isAvailable = available
-                    if available, self.isExpanded { self.loadChildren() }
-                }
+            Task {
+                let available = await VolumeIO.run(.check, on: url) { Self.isDirectory(url) }
+                isCheckingAvailability = false
+                isAvailable = available
+                if available, isExpanded { loadChildren() }
             }
         }
         children.forEach { $0.refreshAvailability() }
@@ -310,49 +332,78 @@ final class FolderNode: ObservableObject, Identifiable {
         loadRevision += 1
         let revision = loadRevision
         let url = url
-        Self.readQueue.async {
-            let keys: Set<URLResourceKey> = [.isDirectoryKey]
-            let result = Result {
-                try FileManager.default.contentsOfDirectory(
-                    at: url, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]
-                )
-                .filter { try $0.resourceValues(forKeys: keys).isDirectory == true }
-                .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        let list = list
+        Task {
+            let (result, available) = await VolumeIO.run(.tree, on: url) {
+                let result = Result { try list(url) }
+                return (result, (try? result.get()) != nil || Self.isDirectory(url))
             }
-            let available = (try? result.get()) != nil || Self.isDirectory(url)
-            Task { @MainActor in
-                guard self.loadRevision == revision else { return }
-                self.isLoadingChildren = false
-                self.isAvailable = available
-                switch result {
-                case .success(let folders):
-                    self.loadError = nil
-                    let existing = Dictionary(self.children.map { ($0.url, $0) }, uniquingKeysWith: { a, _ in a })
-                    self.children = folders.map { existing[$0] ?? FolderNode($0, scheduler: self.scheduler) }
-                    self.hasLoadedChildren = true
-                    self.probeGeneration += 1
-                    self.subfolderState = folders.isEmpty ? .empty : .present
-                    if folders.isEmpty { self.isExpanded = false }
-                case .failure(let error):
-                    // Keep earlier children; an error is not evidence that the folder is empty.
-                    self.loadError = available ? error.localizedDescription : nil
-                }
-                if self.needsReload {
-                    self.needsReload = false
-                    self.reloadChildren()
-                }
-            }
+            finishLoading(result, available: available, revision: revision)
+        }
+        let timeout = timeout
+        Task {
+            try? await Task.sleep(for: timeout)
+            guard isLoadingChildren, loadRevision == revision else { return }
+            isLoadingChildren = false
+            loadError = VolumeIO.notRespondingMessage
+            reloadIfNeeded()
         }
     }
 
-    /// Directory reads can block on cloud folders, so they run on GCD threads rather than the
-    /// cooperative pool. Each node has at most one listing and one availability read in flight.
-    nonisolated private static let readQueue = DispatchQueue.global(qos: .utility)
+    private func finishLoading(_ result: Result<[URL], Error>, available: Bool, revision: Int) {
+        guard revision > appliedRevision else { return }
+        appliedRevision = revision
+        if loadRevision == revision { isLoadingChildren = false }
+        isAvailable = available
+        switch result {
+        case .success(let folders):
+            loadError = nil
+            let existing = Dictionary(children.map { ($0.url, $0) }, uniquingKeysWith: { a, _ in a })
+            children = folders.map {
+                existing[$0] ?? FolderNode($0, scheduler: customScheduler, timeout: timeout, list: list)
+            }
+            hasLoadedChildren = true
+            probeGeneration += 1
+            subfolderState = folders.isEmpty ? .empty : .present
+            if folders.isEmpty { isExpanded = false }
+        case .failure(let error):
+            // Keep earlier children; an error is not evidence that the folder is empty.
+            loadError = available ? error.localizedDescription : nil
+        }
+        reloadIfNeeded()
+    }
+
+    private func reloadIfNeeded() {
+        guard needsReload, !isLoadingChildren else { return }
+        needsReload = false
+        reloadChildren()
+    }
+
+    nonisolated static func subfolders(of url: URL) throws -> [URL] {
+        let keys: Set<URLResourceKey> = [.isDirectoryKey]
+        return try FileManager.default.contentsOfDirectory(
+            at: url, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]
+        )
+        .filter { try $0.resourceValues(forKeys: keys).isDirectory == true }
+        .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+    }
 
     private func treeDidChange() {
         var node = self
         while let parent = node.parent { node = parent }
         node.onTreeChange?()
+    }
+
+    /// The folders among `urls`, in order. A URL spelled as a folder counts without reading its
+    /// drive, so a slow one opens at once and shows that it is loading.
+    nonisolated static func folders(among urls: [URL]) async -> [URL] {
+        var folders: [URL] = []
+        for url in urls where url.isFileURL {
+            var isFolder = url.hasDirectoryPath
+            if !isFolder { isFolder = await VolumeIO.run(.open, on: url) { isDirectory(url) } }
+            if isFolder { folders.append(url.normalizedFolderURL) }
+        }
+        return folders
     }
 
     nonisolated static func isDirectory(_ url: URL) -> Bool {
